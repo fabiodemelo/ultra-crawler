@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ultra - Web Crawler</title>
+    <link rel="stylesheet" href="/ui/styles.css?v=footer2" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="titlebar">
+        <div class="brand">
+          <span class="glyph" aria-hidden="true"></span>
+          <span>Ultra - Web Crawler</span>
+        </div>
+        <div class="title-status" id="phaseLabel">Ready</div>
+        <div class="engine" id="enginePill" data-ok="false">
+          <span class="engine-core" aria-hidden="true"></span>
+          <span class="dot"></span>
+          <span id="engineText">Engine offline</span>
+        </div>
+      </header>
+
+      <aside class="rail">
+        <div class="rail-head">
+          <p class="rail-kicker">Sites</p>
+          <button type="button" class="rail-add" id="addSiteBtn">Add</button>
+        </div>
+        <div class="source-list" id="sourceList"></div>
+        <div class="rail-foot">
+          <div class="stats">
+            <div><span>Pages</span><strong id="statPages">0</strong></div>
+            <div><span>Listings</span><strong id="statListings">0</strong></div>
+            <div><span>Mapped</span><strong id="statMapped">0</strong></div>
+            <div><span>Errors</span><strong id="statErrors">0</strong></div>
+          </div>
+          <p class="hint">Public pages only. No login, CAPTCHA, or paywall bypass.</p>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <div class="stage-scroll">
+        <section class="hud" id="hud" data-state="idle" aria-live="polite">
+          <div class="radar-wrap">
+            <canvas id="radar" width="280" height="280" aria-label="Live crawl radar"></canvas>
+            <div class="radar-core" aria-hidden="true">
+              <span class="ring r1"></span>
+              <span class="ring r2"></span>
+              <span class="ring r3"></span>
+              <span class="core-dot"></span>
+            </div>
+          </div>
+          <div class="hud-copy">
+            <p class="hud-kicker" id="hudKicker">Engine idle</p>
+            <h1 id="hudPhase">Standby</h1>
+            <p id="hudHost">Press Crawl to start the sweep</p>
+            <ol class="phases" id="phaseList">
+              <li data-phase="scrape">Scrape</li>
+              <li data-phase="map">Map</li>
+              <li data-phase="crawl">Crawl</li>
+            </ol>
+            <div class="meters">
+              <div>
+                <span>Sweep</span>
+                <b id="meterSweep">0°</b>
+              </div>
+              <div>
+                <span>Contacts</span>
+                <b id="meterContacts">0</b>
+              </div>
+              <div>
+                <span>RPM</span>
+                <b id="meterRpm">0</b>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard" id="dashboard" aria-label="Crawl dashboard">
+          <div class="dash-sites">
+            <span>Sites</span>
+            <strong id="dashSites">0</strong>
+          </div>
+          <div class="dash-pages">
+            <span>Pages</span>
+            <strong id="dashPages">0</strong>
+          </div>
+          <div class="dash-info">
+            <span>Info crawled</span>
+            <strong id="dashInfo">0</strong>
+          </div>
+        </section>
+
+        <section class="workspace" id="workspace">
+          <div class="empty" id="emptyState">
+            <p>Pick a source or enter a public URL. The radar lights up as soon as the engine starts.</p>
+          </div>
+
+          <div class="live hidden" id="liveView">
+            <section class="stream" aria-label="Agent activity">
+              <div class="stream-head">
+                <span class="live-dot" id="liveDot"></span>
+                <span id="streamTitle">Agent</span>
+              </div>
+              <ol class="log" id="eventLog"></ol>
+            </section>
+            <section class="mosaic-wrap">
+              <div class="mosaic-head">
+                <h2>Pages on this site</h2>
+                <span id="mosaicMeta">Waiting</span>
+              </div>
+              <div class="mosaic" id="mosaic"></div>
+              <div class="listings-head">
+                <h2>Listings</h2>
+                <span id="listingMeta">None yet</span>
+              </div>
+              <div class="listings" id="listings"></div>
+            </section>
+          </div>
+        </section>
+        </div>
+
+        <aside class="inspector hidden" id="inspector">
+          <header>
+            <div>
+              <p id="inspectKicker">Page</p>
+              <h2 id="inspectTitle">Untitled</h2>
+              <a id="inspectUrl" href="#" target="_blank" rel="noreferrer"></a>
+            </div>
+            <button type="button" class="ghost" id="inspectClose">Close</button>
+          </header>
+          <pre id="inspectBody"></pre>
+        </aside>
+
+        <form class="setup site-editor hidden" id="siteEditor">
+          <div class="setup-head">
+            <div>
+              <p class="setup-kicker" id="siteEditorKicker">New site</p>
+              <h2 id="siteEditorTitle">Add a public site</h2>
+            </div>
+            <button type="button" class="ghost" id="siteEditorClose">Cancel</button>
+          </div>
+          <div class="site-grid">
+            <label>
+              Name
+              <input id="siteName" type="text" maxlength="80" required placeholder="County bid board" />
+            </label>
+            <label>
+              Kind
+              <select id="siteKind">
+                <option value="rfp">RFP</option>
+                <option value="real-estate">Real estate</option>
+                <option value="auction">Auction</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <label class="span-2">
+              Home URL
+              <input id="siteUrl" type="url" required placeholder="https://example.gov" />
+            </label>
+            <label class="span-2">
+              Crawl URL
+              <input id="siteCrawlUrl" type="url" placeholder="Optional listings page" />
+            </label>
+            <label class="span-2">
+              Listing patterns
+              <textarea id="sitePatterns" rows="3" placeholder="/listing/&#10;caseNumber="></textarea>
+            </label>
+            <label>
+              Include paths
+              <textarea id="siteInclude" rows="3" placeholder="/search"></textarea>
+            </label>
+            <label>
+              Exclude paths
+              <textarea id="siteExclude" rows="3" placeholder="/login"></textarea>
+            </label>
+            <label>
+              Default scope
+              <select id="siteScope">
+                <option value="site">Entire site</option>
+                <option value="products">Products</option>
+                <option value="listings" selected>Listings</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>
+              Pages per crawl
+              <input id="siteLimit" type="number" min="1" max="40" value="8" />
+            </label>
+            <label>
+              Pause seconds
+              <input id="sitePause" type="number" min="0" max="30" step="1" value="1" />
+            </label>
+            <label>
+              Frequency
+              <select id="siteFrequency">
+                <option value="once">Once</option>
+                <option value="hourly">Every hour</option>
+                <option value="6h">Every 6 hours</option>
+                <option value="daily">Daily</option>
+              </select>
+            </label>
+            <label class="span-2 hidden" id="siteIntentField">
+              What should it look for?
+              <input id="siteIntent" type="text" maxlength="200" placeholder="looking for RFP listings" />
+            </label>
+          </div>
+          <p class="site-error hidden" id="siteError"></p>
+          <div class="site-actions">
+            <button type="button" class="ghost hidden" id="siteDelete">Delete</button>
+            <button type="submit" class="setup-start" id="siteSave">Save site</button>
+          </div>
+        </form>
+
+        <form class="setup hidden" id="setupPanel">
+          <div class="setup-head">
+            <div>
+              <p class="setup-kicker">New crawl</p>
+              <h2 id="setupHost">Choose what to collect</h2>
+            </div>
+            <button type="button" class="ghost" id="setupClose">Cancel</button>
+          </div>
+          <fieldset>
+            <legend>Looking for</legend>
+            <label><input type="radio" name="scope" value="site" /> Entire site</label>
+            <label><input type="radio" name="scope" value="products" /> Products</label>
+            <label><input type="radio" name="scope" value="listings" checked /> Listings</label>
+            <label><input type="radio" name="scope" value="other" /> Other</label>
+          </fieldset>
+          <label class="intent-field hidden" id="intentField">
+            What should it look for?
+            <input id="intentInput" type="text" maxlength="200" placeholder="looking for RFP listings" />
+          </label>
+          <div class="setup-grid">
+            <label>
+              Pause between pages
+              <input id="pauseInput" type="number" min="0" max="30" step="1" value="1" />
+              <small>seconds</small>
+            </label>
+            <label>
+              Frequency
+              <select id="frequencyInput">
+                <option value="once">Once</option>
+                <option value="hourly">Every hour</option>
+                <option value="6h">Every 6 hours</option>
+                <option value="daily">Daily</option>
+              </select>
+            </label>
+            <label>
+              Pages per crawl
+              <input id="setupLimitInput" type="number" min="1" max="40" value="8" />
+            </label>
+          </div>
+          <button type="submit" class="setup-start" id="setupStart">Start crawl</button>
+        </form>
+
+        <div class="bottom-bar">
+          <form class="composer" id="composer">
+            <label class="sr-only" for="urlInput">Site URL</label>
+            <input
+              id="urlInput"
+              name="url"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Enter a public site to crawl"
+            />
+            <label class="limit">
+              Pages
+              <input id="limitInput" type="number" min="1" max="40" value="8" />
+            </label>
+            <button type="submit" id="goBtn">
+              <span class="btn-radar" aria-hidden="true"></span>
+              Crawl
+            </button>
+            <button type="button" class="stop hidden" id="stopBtn">Stop</button>
+          </form>
+          <div class="export-dock" id="exportDock">
+            <span>Export</span>
+            <button type="button" data-export="csv" disabled>CSV</button>
+            <button type="button" data-export="pdf" disabled>PDF</button>
+            <button type="button" data-export="html" disabled>HTML</button>
+          </div>
+        </div>
+      </main>
+
+      <footer class="app-footer">
+        <span class="footer-spacer" aria-hidden="true"></span>
+        <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
+        <span class="footer-version">v0.1.0</span>
+      </footer>
+    </div>
+    <script src="/ui/radar.js?v=radar2"></script>
+    <script src="/ui/app.js?v=sites1"></script>
+  </body>
+</html>

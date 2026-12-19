@@ -1,0 +1,91 @@
+# Public seed URLs for the first scan tests.
+# Keep limits small until the stack is proven on this machine.
+
+defaults:
+  scrape_formats: [markdown, links]
+  map_limit: 15
+  crawl_limit: 3
+  listings_map_limit: 80
+  listings_crawl_limit: 15
+  timeout_ms: 60000
+  wait_for: 4000
+
+sources:
+  - id: smoke-example
+    kind: smoke
+    name: Example Domain
+    url: https://example.com
+    tests: [scrape]
+
+  - id: sam-opportunities
+    kind: rfp
+    name: SAM.gov contract opportunities
+    url: https://sam.gov/search/?index=opp
+    crawl_url: https://sam.gov/search/?index=opp&page=1&pageSize=25&sort=-modifiedDate&sfm%5Bstatus%5D%5Bis_active%5D=true
+    tests: [scrape, map]
+    listing_patterns:
+      - "/opp/"
+      - "/workspace/contract-opportunities"
+    include_paths:
+      - "/opp/"
+      - "/search"
+
+  - id: gsa-auctions
+    kind: auction
+    name: GSA Auctions
+    url: https://gsaauctions.gov/
+    crawl_url: https://gsaauctions.gov/auctions/search?status=active
+    tests: [scrape, map]
+    listing_patterns:
+      - "/auctions/preview/"
+      - "/auctions/details/"
+      - "/auctions/asset/"
+    include_paths:
+      - "/auctions/preview/"
+      - "/auctions/search"
+    exclude_paths:
+      - "/auctions/login"
+      - "/auctions/register"
+
+  - id: hud-homestore
+    kind: real-estate
+    name: HUD Home Store
+    url: https://www.hudhomestore.gov/
+    crawl_url: https://www.hudhomestore.gov/searchresult?citystate=TX
+    tests: [scrape, map]
+    listing_patterns:
+      - "/Home/Property"
+      - "/property/"
+      - "/propertydetails"
+      - "caseNumber="
+      - "/listing/"
+    include_paths:
+      - "/searchresult"
+      - "/propertydetails"
+
+  - id: publicpurchase
+    kind: rfp
+    name: Public Purchase bid listings
+    url: https://www.publicpurchase.com/gems/browse/home
+    crawl_url: https://www.publicpurchase.com/gems/spokanecounty,wa/buyer/public/publicInfo
+    tests: [scrape, map]
+    listing_patterns:
+      - "/bid/bidView"
+      - "bidId="
+    include_paths:
+      - "/buyer/public/publicInfo"
+      - "/bid/bidView"
+
+  - id: zillow
+    kind: real-estate
+    name: Zillow
+    url: https://www.zillow.com/
+    crawl_url: https://www.zillow.com/homes/
+    tests: [scrape, map]
+    listing_patterns:
+      - "/homedetails/"
+      - "/b/"
+      - "/apartments/"
+    include_paths:
+      - "/homes/"
+      - "/homedetails/"

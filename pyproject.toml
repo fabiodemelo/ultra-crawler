@@ -1,0 +1,34 @@
+[project]
+name = "ultra-crawler"
+version = "0.1.0"
+description = "Ultra - Web Crawler: public RFP, real-estate, and auction listings."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "firecrawl>=4.63.0,<5",
+  "python-dotenv>=1.0.1",
+  "pyyaml>=6.0.2",
+  "httpx>=0.28.0",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.32.0",
+  "pywebview>=5.4",
+]
+
+[project.optional-dependencies]
+compare = [
+  "crawl4ai>=0.9.6,<0.10",
+  "crawlee[playwright]>=1.11.8,<2",
+]
+
+[project.scripts]
+ultra-crawler = "crawler.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["crawler*"]
+
+[tool.setuptools.package-data]
+crawler = ["desktop_ui/*"]
