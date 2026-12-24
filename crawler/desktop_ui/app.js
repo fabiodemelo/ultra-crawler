@@ -13,6 +13,7 @@ document.getElementById("refreshBtn")?.addEventListener("click", () => {
 
 const state = {
   running: false,
+  activeSiteId: "",
   phase: "idle",
   pages: new Map(),
   listings: new Map(),
@@ -249,6 +250,8 @@ function displayMessage(message) {
 const LINK_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M6.2 3.2h6.6v6.6h-1.5V5.75L4.72 12.3 3.7 11.28 10.25 4.7H6.2V3.2z"/></svg>`;
 const GROUP_SCAN_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.2v9.6L13.2 8 5.2 3.2z" fill="currentColor"/></svg>`;
 const GROUP_STOP_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="1.6" fill="currentColor"/></svg>`;
+const SOURCE_SCAN_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.4a7.6 7.6 0 0 1 7.6 7.6M4.4 12A7.6 7.6 0 0 1 12 4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 19.6A7.6 7.6 0 0 1 4.4 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+const SOURCE_STOP_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="6.6" width="10.8" height="10.8" rx="2.2" fill="currentColor"/></svg>`;
 
 function listingTitle(listing) {
   const title = String(listing?.title || "").trim();
@@ -1363,14 +1366,6 @@ function selectSite(source) {
   showSiteResults(source);
 }
 
-function openScanWindow(source) {
-  if (!source) return;
-  closeSiteEditor();
-  closeTypeSettings();
-  markSelectedSite(source);
-  openSetup();
-}
-
 function openSiteEditor(site) {
   closeSetup();
   closeTypeSettings();
@@ -1886,6 +1881,7 @@ function hydrate(snapshot) {
     applyCategory(snapshot.options?.scope || state.scope || "site", snapshot.options?.intent || state.intent || "");
   }
   state.startUrl = snapshot.url || "";
+  state.activeSiteId = snapshot.source?.id || "";
   state.emails = snapshot.emails || [];
   state.phones = snapshot.phones || [];
   applyDisplaySettings();
@@ -2095,8 +2091,8 @@ function appendSourceRow(source, parent) {
         <span class="source-head"><img class="source-favicon" src="/api/favicon?host=${encodeURIComponent(host)}" alt="" loading="lazy" decoding="async" /><strong>${escapeHtml(source.name)}</strong></span>
       </button>
       <span class="source-actions">
-        <button type="button" class="source-scan" title="Scan ${escapeHtml(source.name)}" aria-label="Scan ${escapeHtml(source.name)}">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.4a7.6 7.6 0 0 1 7.6 7.6M4.4 12A7.6 7.6 0 0 1 12 4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 19.6A7.6 7.6 0 0 1 4.4 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <button type="button" class="source-scan${isSiteScanning(source.id) ? " running" : ""}" title="${isSiteScanning(source.id) ? `Stop scanning ${escapeHtml(source.name)}` : `Scan ${escapeHtml(source.name)}`}" aria-label="${isSiteScanning(source.id) ? `Stop scanning ${escapeHtml(source.name)}` : `Scan ${escapeHtml(source.name)}`}">
+          ${isSiteScanning(source.id) ? SOURCE_STOP_ICON : SOURCE_SCAN_ICON}
         </button>
         ${siteStatusDot(source)}
         <button type="button" class="source-edit" title="Edit ${escapeHtml(source.name)}" aria-label="Edit ${escapeHtml(source.name)}">
@@ -2122,7 +2118,7 @@ function appendSourceRow(source, parent) {
   row.querySelector(".source-scan").addEventListener("click", (event) => {
     event.stopPropagation();
     if (state.suppressSiteClick || modalOpen()) return;
-    openScanWindow(source);
+    scanSingleSite(source);
   });
   row.querySelector(".source-edit").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -2234,6 +2230,67 @@ function isGroupScanning(groupId) {
   return Boolean(state.groupScan?.active && state.groupScan.groupId === groupId);
 }
 
+function isSiteScanning(siteId) {
+  if (!siteId) return false;
+  if (state.groupScan?.active && state.groupScan.current === siteId) return true;
+  return Boolean(state.engineRunning) && state.activeSiteId === siteId;
+}
+
+function renderSourceScanButtons() {
+  for (const row of els.sourceList.querySelectorAll(".source")) {
+    const button = row.querySelector(".source-scan");
+    if (!button) continue;
+    const siteId = row.dataset.siteId || "";
+    const site = state.sites.find((item) => item.id === siteId);
+    const name = site?.name || "site";
+    const scanning = isSiteScanning(siteId);
+    button.classList.toggle("running", scanning);
+    button.innerHTML = scanning ? SOURCE_STOP_ICON : SOURCE_SCAN_ICON;
+    button.title = scanning ? `Stop scanning ${name}` : `Scan ${name}`;
+    button.setAttribute("aria-label", button.title);
+  }
+}
+
+async function scanSingleSite(source) {
+  if (!source) return;
+  if (isSiteScanning(source.id)) {
+    fetch("/api/stop", { method: "POST" }).catch(() => {});
+    return;
+  }
+  closeSiteEditor();
+  closeTypeSettings();
+  closeSetup();
+  markSelectedSite(source);
+  state.selectedSite = source;
+  state.scopeOverride = false;
+  state.activeSiteId = source.id;
+  state.followLive = true;
+  state.viewingPrevious = false;
+  state.engineRunning = true;
+  resetRun();
+  beginRunClock();
+  const host = hostOf(source.crawl_url || source.url);
+  els.hudHost.textContent = host;
+  setPhase("start", `Starting ${host}`);
+  els.streamTitle.textContent = source.name || host;
+  renderSourceScanButtons();
+  try {
+    const response = await fetch("/api/crawl", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(groupScanPayload(source)),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(errorDetail(body, "Scan failed"));
+  } catch (error) {
+    state.engineRunning = false;
+    state.activeSiteId = "";
+    setPhase("error", error.message);
+    freezeRunClock();
+    appendLog({ type: "error", stage: "desktop", message: `${source.name}: ${error.message}` });
+  }
+}
+
 function groupScanPayload(site) {
   const limit = Number(site.crawl_limit || els.limitInput?.value || 8);
   return {
@@ -2267,6 +2324,7 @@ function startGroupScan(section) {
     stopping: false,
   };
   renderGroupScanButtons();
+  renderSourceScanButtons();
   runNextGroupScan();
 }
 
@@ -2282,6 +2340,7 @@ async function runNextGroupScan() {
     const site = state.sites.find((item) => item.id === siteId);
     if (!site) continue;
     scan.current = siteId;
+    state.activeSiteId = siteId;
     renderGroupScanButtons();
     try {
       const response = await fetch("/api/crawl", {
@@ -2322,7 +2381,9 @@ function stopGroupScan() {
 
 function finishGroupScan() {
   state.groupScan = null;
+  state.activeSiteId = "";
   renderGroupScanButtons();
+  renderSourceScanButtons();
   loadSources();
 }
 
@@ -2337,6 +2398,7 @@ function renderGroupScanButtons() {
     button.title = scanning ? `Stop scanning ${name}` : `Scan all sites in ${name}`;
     button.setAttribute("aria-label", button.title);
   }
+  renderSourceScanButtons();
 }
 
 function hideGroupEditor() {
@@ -2751,6 +2813,7 @@ async function runCrawl(event) {
     const body = await response.json();
     if (!response.ok) throw new Error(errorDetail(body));
     els.streamTitle.textContent = body.source?.name || hostOf(payload.url);
+    state.activeSiteId = payload.site_id || "";
   } catch (error) {
     setPhase("error", error.message);
     freezeRunClock();
