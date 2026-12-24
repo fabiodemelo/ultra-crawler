@@ -1,3 +1,11 @@
+// The webview window has no built-in Cmd+R, so reload the app ourselves.
+window.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key && event.key.toLowerCase() === "r") {
+    event.preventDefault();
+    window.location.reload();
+  }
+});
+
 const state = {
   running: false,
   phase: "idle",

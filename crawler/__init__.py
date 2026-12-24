@@ -1,3 +1,3 @@
 """Ultra - Web Crawler: Firecrawl-backed scanner for public listing sites."""
 
-__version__ = "1.59"
+__version__ = "1.60"

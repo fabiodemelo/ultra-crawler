@@ -1069,7 +1069,9 @@ async def events() -> StreamingResponse:
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(UI_DIR / "index.html")
+    # The webview window has no built-in Cmd+R; a stale cached index.html
+    # would keep old app.js/styles forever. Never cache the shell itself.
+    return FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
 def _public_host(value: str) -> str:
