@@ -61,6 +61,7 @@ const state = {
   catalogStats: null,
   scopeOverride: false,
   groupScan: null,
+  groupQueries: {},
 };
 
 const els = {
@@ -2181,13 +2182,49 @@ function appendGroupSection(section) {
   const body = document.createElement("div");
   body.className = "group-sites";
   body.dataset.group = section.id;
+  const query = String(state.groupQueries[section.id] || "");
+  const needle = query.trim().toLowerCase();
+  const visible = needle
+    ? sources.filter((site) => String(site.name || "").toLowerCase().includes(needle))
+    : sources;
   if (!sources.length) {
     const empty = document.createElement("p");
     empty.className = "source-empty";
     empty.textContent = emptySourceMessage(true);
     body.append(empty);
   }
-  for (const source of sources) appendSourceRow(source, body);
+  // Big groups (> 10 sites) get a text filter under the group name.
+  if (count > 10) {
+    const filterRow = document.createElement("div");
+    filterRow.className = "group-filter";
+    const input = document.createElement("input");
+    input.type = "search";
+    input.placeholder = `Filter ${count} sites…`;
+    input.setAttribute("aria-label", `Filter sites in ${section.name}`);
+    input.value = query;
+    const note = document.createElement("p");
+    note.className = "source-empty hidden";
+    note.textContent = "No sites match that filter.";
+    input.addEventListener("input", () => {
+      state.groupQueries[section.id] = input.value;
+      const term = input.value.trim().toLowerCase();
+      let shown = 0;
+      for (const row of body.querySelectorAll(".source")) {
+        const site = state.sites.find((item) => item.id === row.dataset.siteId);
+        const hit = !term || String(site?.name || "").toLowerCase().includes(term);
+        row.classList.toggle("hidden", !hit);
+        if (hit) shown += 1;
+      }
+      note.classList.toggle("hidden", shown > 0);
+    });
+    filterRow.append(input, note);
+    body.append(filterRow);
+  }
+  for (const source of visible) appendSourceRow(source, body);
+  if (count > 10 && !visible.length) {
+    const note = body.querySelector(".group-filter .source-empty");
+    if (note) note.classList.remove("hidden");
+  }
   els.sourceList.append(body);
 }
 

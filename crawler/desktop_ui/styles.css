@@ -533,6 +533,22 @@ body.running .engine-core {
 .group-sites .source-empty {
   padding: 4px 6px 6px;
 }
+.group-filter {
+  padding: 2px 4px 6px 2px;
+}
+.group-filter input {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #0d0d0d;
+  color: var(--text);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font: 12px var(--font);
+  outline: none;
+}
+.group-filter input:focus { border-color: var(--accent); }
+.group-filter .source-empty { padding: 4px 2px 0; }
+html[data-theme="light"] .group-filter input { background: #fffdf8; }
 .group-tools,
 .group-editor,
 .group-delete-confirm,

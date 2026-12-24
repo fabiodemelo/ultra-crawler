@@ -1,6 +1,6 @@
 [project]
 name = "ultra-crawler"
-version = "1.67"
+version = "1.68"
 description = "Ultra - Web Crawler: public RFP, real-estate, and auction listings."
 readme = "README.md"
 requires-python = ">=3.12"
