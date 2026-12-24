@@ -765,9 +765,14 @@ function applyDisplaySettings() {
   const setupDisplay = document.querySelector(".display-setup");
   if (setupDisplay) setupDisplay.classList.toggle("hidden", !photoScope());
   els.liveView.classList.toggle("listings-only", listingScope());
-  if (els.listingsTitle) {
-    els.listingsTitle.textContent = SCOPE_LABELS[state.scope] || "Entire site";
-  }
+  updateListingsTitle();
+}
+
+function updateListingsTitle() {
+  if (!els.listingsTitle) return;
+  const label = SCOPE_LABELS[state.scope] || "Entire site";
+  const siteName = String(state.selectedSite?.name || "").trim();
+  els.listingsTitle.textContent = siteName ? `${label} · ${siteName}` : label;
 }
 
 function resolvedTheme() {
@@ -1255,6 +1260,7 @@ function markSelectedSite(source) {
   state.scopeOverride = false;
   state.displayPhoto = siteShowsPhotos(source);
   applyCategory(source.scope || "site", source.intent || "");
+  updateListingsTitle();
 }
 
 function syncEngineControls() {
@@ -2769,6 +2775,7 @@ function startCrawl(event) {
   if (matched) {
     // Known site: crawl immediately with its saved settings — no setup panel.
     state.selectedSite = matched;
+    updateListingsTitle();
     state.scopeOverride = false;
     els.urlInput.value = matched.crawl_url || matched.url;
     setDomainLocked(true);
@@ -2782,6 +2789,7 @@ function startCrawl(event) {
   }
   // Unknown site: open the setup panel ("new crawl settings") to collect settings first.
   state.selectedSite = null;
+  updateListingsTitle();
   setDomainLocked(false);
   openSetup();
 }
