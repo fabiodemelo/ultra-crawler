@@ -87,6 +87,78 @@ def _serve(host: str, port: int) -> uvicorn.Server:
     raise RuntimeError(f"desktop API did not start on {host}:{port}")
 
 
+GITHUB_URL = "https://github.com/fabiodemelo/ultra-crawler"
+DEMELOS_URL = "https://www.demelos.com/"
+ISSUES_URL = f"{GITHUB_URL}/issues"
+
+
+def _dispatch_js(expr: str) -> None:
+    """Run JS in the live window; menus fire long after the window exists."""
+    try:
+        import webview
+
+        if webview.windows:
+            webview.windows[0].evaluate_js(expr)
+    except Exception:
+        pass
+
+
+def menu_reload() -> None:
+    _dispatch_js("location.reload()")
+
+
+def menu_help() -> None:
+    _dispatch_js("window.dispatchEvent(new CustomEvent('ultra-menu', { detail: 'help' }))")
+
+
+def menu_check_update() -> None:
+    _dispatch_js("window.dispatchEvent(new CustomEvent('ultra-menu', { detail: 'check-update' }))")
+
+
+def menu_update_now() -> None:
+    _dispatch_js("window.dispatchEvent(new CustomEvent('ultra-menu', { detail: 'update' }))")
+
+
+def menu_github() -> None:
+    webbrowser.open(GITHUB_URL)
+
+
+def menu_issues() -> None:
+    webbrowser.open(ISSUES_URL)
+
+
+def menu_demelos() -> None:
+    webbrowser.open(DEMELOS_URL)
+
+
+def _build_menus():
+    try:
+        from webview.menu import Menu, MenuAction, MenuSeparator
+    except ImportError:
+        return []
+    return [
+        Menu(
+            "View",
+            [
+                MenuAction("Reload", menu_reload),
+                MenuSeparator(),
+                MenuAction("Check for Updates…", menu_check_update),
+                MenuAction("Update Now", menu_update_now),
+            ],
+        ),
+        Menu(
+            "Help",
+            [
+                MenuAction("Help & About", menu_help),
+                MenuSeparator(),
+                MenuAction("GitHub Repository", menu_github),
+                MenuAction("Report an Issue", menu_issues),
+                MenuAction("demelos LLC", menu_demelos),
+            ],
+        ),
+    ]
+
+
 def _open_window(url: str) -> None:
     try:
         import webview
@@ -103,6 +175,7 @@ def _open_window(url: str) -> None:
         min_size=(960, 640),
         background_color="#090909",
         text_select=True,
+        menu=_build_menus(),
     )
     webview.start(_set_dock_icon, debug=False)
 

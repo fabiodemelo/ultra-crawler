@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import re
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -1096,6 +1100,100 @@ def clear_errors(payload: dict[str, Any] = {}) -> dict[str, Any]:
     site_id = str(body.get("site_id") or "").strip()
     cleared = clear_site_errors([site_id] if site_id else [])
     return {"ok": True, "cleared": cleared, "total": len(site_error_entries())}
+
+
+# ---- Updates (git repo install: check remote, pull, install, restart) ----
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_IS_GIT = (REPO_ROOT / ".git").exists()
+
+
+def _git(*args: str, timeout: int = 90) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        timeout=timeout,
+    )
+
+
+def _remote_version() -> str:
+    """Version declared in pyproject.toml on origin/main (after a fetch)."""
+    show = _git("show", "origin/main:pyproject.toml")
+    if show.returncode != 0:
+        return ""
+    match = re.search(r'^version = "([^"]+)"', show.stdout, re.M)
+    return match.group(1) if match else ""
+
+
+@app.get("/api/update/check")
+def update_check() -> dict[str, Any]:
+    if not REPO_IS_GIT:
+        return {"ok": True, "repo": False, "available": False, "version": __version__}
+    fetch = _git("fetch", "origin", "main", timeout=60)
+    if fetch.returncode != 0:
+        return {
+            "ok": True,
+            "repo": True,
+            "available": False,
+            "version": __version__,
+            "error": fetch.stderr.strip()[:200],
+        }
+    local_sha = _git("rev-parse", "HEAD").stdout.strip()
+    remote_sha = _git("rev-parse", "origin/main").stdout.strip()
+    remote_version = _remote_version()
+    return {
+        "ok": True,
+        "repo": True,
+        "available": bool(remote_sha and remote_sha != local_sha),
+        "version": __version__,
+        "local_sha": local_sha[:10],
+        "remote_sha": remote_sha[:10],
+        "remote_version": remote_version,
+    }
+
+
+@app.post("/api/update/apply")
+def update_apply() -> dict[str, Any]:
+    if not REPO_IS_GIT:
+        raise HTTPException(status_code=400, detail="Update needs the git repository install.")
+    pull = _git("pull", "--ff-only", "origin", "main")
+    if pull.returncode != 0:
+        pull = _git("pull", "--rebase", "origin", "main")
+    if pull.returncode != 0:
+        detail = (pull.stderr or pull.stdout).strip()[:300]
+        raise HTTPException(status_code=500, detail=f"git pull failed: {detail}")
+    uv = shutil.which("uv")
+    installed = ""
+    if uv:
+        sync = subprocess.run(
+            [uv, "sync"],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+            timeout=300,
+        )
+        installed = sync.stdout.strip()[-300:] if sync.returncode == 0 else sync.stderr.strip()[:300]
+        if sync.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"uv sync failed: {installed}")
+    version = ""  # read from the freshly pulled file; __version__ is already imported
+    try:
+        init_text = (REPO_ROOT / "crawler" / "__init__.py").read_text(encoding="utf-8")
+        match = re.search(r'__version__ = "([^"]+)"', init_text)
+        version = match.group(1) if match else ""
+    except OSError:
+        pass
+    restart_command = list(sys.argv)
+
+    def _restart() -> None:
+        try:
+            os.execv(sys.executable, restart_command)
+        except OSError:
+            pass
+
+    threading.Timer(1.5, _restart).start()
+    return {"ok": True, "version": version, "installed": installed, "restarting": True}
 
 
 @app.get("/api/dashboard")

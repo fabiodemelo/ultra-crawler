@@ -7,7 +7,7 @@
     <link rel="icon" href="/ui/favicon.ico" sizes="any" />
     <link rel="icon" href="/ui/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/ui/icon.png" />
-    <link rel="stylesheet" href="/ui/styles.css?v=1.73" />
+    <link rel="stylesheet" href="/ui/styles.css?v=1.74" />
     <script>
       try {
         const pref = localStorage.getItem("ultra-theme") || "system";
@@ -118,6 +118,9 @@
           <div class="rail-settings">
             <button type="button" class="settings-btn" id="settingsBtn" title="Settings" aria-label="Settings">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 13.1c.04-.36.06-.73.06-1.1s-.02-.74-.06-1.1l2.1-1.64a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.6-.22l-2.48 1a7.3 7.3 0 0 0-1.9-1.1L14.3 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.34 2.54a7.3 7.3 0 0 0-1.9 1.1l-2.48-1a.5.5 0 0 0-.6.22l-2 3.46a.5.5 0 0 0 .12.64L4.2 10.9c-.04.36-.06.73-.06 1.1s.02.74.06 1.1L2.1 14.74a.5.5 0 0 0-.12.64l2 3.46c.14.24.42.32.66.22l2.48-1a7.3 7.3 0 0 0 1.9 1.1l.34 2.54c.05.24.26.4.5.4h4c.24 0 .45-.16.5-.4l.34-2.54a7.3 7.3 0 0 0 1.9-1.1l2.48 1c.24.1.52.02.66-.22l2-3.46a.5.5 0 0 0-.12-.64z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </button>
+            <button type="button" class="settings-btn update-btn hidden" id="updateBtn" title="Update Available" aria-label="Update Available">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m7.5 10 4.5 4.5L16.5 10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
             </button>
           </div>
         </div>
@@ -278,6 +281,36 @@
         </section>
         </div>
         <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true"></div>
+
+        <div class="setup help-panel hidden" id="helpPanel" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+          <div class="setup-head">
+            <div>
+              <p class="setup-kicker">Help</p>
+              <h2 id="helpTitle">Help &amp; About</h2>
+            </div>
+            <button type="button" class="ghost" id="helpClose">Close</button>
+          </div>
+          <div class="help-body">
+            <p class="help-version">Ultra - Web Crawler <span id="helpVersion">v1.74</span> · Built by <a href="https://www.demelos.com/" data-ext-link>demelos LLC</a></p>
+            <p class="help-about">
+              Ultra crawls your saved public sites, finds the listings pages, and stores every result so you can
+              browse, search, and export them. Pick a site group and press play to scan every site in it, or type
+              any URL to crawl a single site on the fly.
+            </p>
+            <fieldset>
+              <legend>Shortcuts</legend>
+              <ul class="help-shortcuts">
+                <li><kbd>Cmd</kbd>+<kbd>R</kbd> — refresh the app</li>
+                <li><kbd>Esc</kbd> — close dialogs</li>
+              </ul>
+            </fieldset>
+            <div class="help-links">
+              <a href="https://github.com/fabiodemelo/ultra-crawler" data-ext-link>GitHub repository</a>
+              <a href="https://github.com/fabiodemelo/ultra-crawler/issues" data-ext-link>Report an issue</a>
+              <a href="https://www.demelos.com/" data-ext-link>demelos.com</a>
+            </div>
+          </div>
+        </div>
         </div>
 
         <aside class="inspector hidden" id="inspector">
@@ -560,7 +593,7 @@
         <span class="footer-spacer" aria-hidden="true"></span>
         <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
         <span class="footer-right">
-          <span class="footer-version" id="footerVersion">v1.73</span>
+          <span class="footer-version" id="footerVersion">v1.74</span>
           <button type="button" class="footer-refresh" id="refreshBtn" title="Reload the app (Cmd+R)" aria-label="Refresh">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Refresh
@@ -569,6 +602,6 @@
       </footer>
     </div>
     <script src="/ui/radar.js?v=radar5"></script>
-    <script src="/ui/app.js?v=1.73"></script>
+    <script src="/ui/app.js?v=1.74"></script>
   </body>
 </html>

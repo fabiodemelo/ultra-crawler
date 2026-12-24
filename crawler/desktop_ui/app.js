@@ -197,6 +197,10 @@ const els = {
   setupLimitInput: document.getElementById("setupLimitInput"),
   exportDock: document.getElementById("exportDock"),
   footerVersion: document.getElementById("footerVersion"),
+  updateBtn: document.getElementById("updateBtn"),
+  helpPanel: document.getElementById("helpPanel"),
+  helpClose: document.getElementById("helpClose"),
+  helpVersion: document.getElementById("helpVersion"),
 };
 
 function decodeSafe(value) {
@@ -1391,7 +1395,8 @@ function modalOpen() {
   return (
     !els.setupPanel.classList.contains("hidden") ||
     !els.siteEditor.classList.contains("hidden") ||
-    !els.typeSettings.classList.contains("hidden")
+    !els.typeSettings.classList.contains("hidden") ||
+    !els.helpPanel.classList.contains("hidden")
   );
 }
 
@@ -1480,6 +1485,88 @@ function closeSetup() {
   els.setupPanel.classList.add("hidden");
   syncModalBackdrop();
 }
+
+function openHelp() {
+  closeSetup();
+  closeSiteEditor();
+  closeTypeSettings();
+  if (els.helpVersion && els.footerVersion) {
+    els.helpVersion.textContent = els.footerVersion.textContent || "";
+  }
+  els.helpPanel.classList.remove("hidden");
+  syncModalBackdrop();
+}
+
+function closeHelp() {
+  els.helpPanel.classList.add("hidden");
+  syncModalBackdrop();
+}
+
+// ---- Updates (git repo install: check remote, pull, install, restart) ----
+const updateState = { available: false, updating: false };
+
+async function checkUpdate() {
+  if (updateState.updating) return;
+  try {
+    const response = await fetch("/api/update/check");
+    const payload = await response.json();
+    updateState.available = Boolean(payload.ok && payload.repo && payload.available);
+    if (!els.updateBtn) return;
+    els.updateBtn.classList.toggle("hidden", !updateState.available);
+    if (updateState.available) {
+      const label = payload.remote_version
+        ? `Update Available (v${payload.remote_version})`
+        : "Update Available";
+      els.updateBtn.title = label;
+      els.updateBtn.setAttribute("aria-label", label);
+    }
+  } catch {
+    // Server busy or offline; retry on the next tick.
+  }
+}
+
+async function applyUpdate() {
+  if (updateState.updating || !els.updateBtn) return;
+  updateState.updating = true;
+  els.updateBtn.classList.add("updating");
+  els.updateBtn.classList.remove("hidden");
+  els.updateBtn.disabled = true;
+  els.updateBtn.title = "Updating\u2026";
+  const before = (els.footerVersion.textContent || "").trim();
+  try {
+    const response = await fetch("/api/update/apply", { method: "POST" });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(errorDetail(payload) || "Update failed");
+    // The server pulls, syncs, then restarts itself in place. Wait for the
+    // new version to answer, then reload into it.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      try {
+        const health = await fetch("/api/health").then((r) => r.json());
+        if (health.version && `v${health.version}` !== before) {
+          location.reload();
+          return;
+        }
+      } catch {
+        // Server is mid-restart; keep waiting.
+      }
+    }
+    location.reload();
+  } catch (error) {
+    updateState.updating = false;
+    els.updateBtn.classList.remove("updating");
+    els.updateBtn.disabled = false;
+    els.updateBtn.title = "Update failed \u2014 click to retry";
+    appendLog({ type: "error", stage: "update", message: error.message });
+  }
+}
+
+window.addEventListener("ultra-menu", (event) => {
+  const action = String(event.detail || "");
+  if (action === "help") openHelp();
+  else if (action === "check-update") checkUpdate();
+  else if (action === "update") applyUpdate();
+});
 
 function crawlPayload() {
   const url = els.urlInput.value.trim();
@@ -2885,6 +2972,7 @@ if (els.urlClear) {
 els.setupPanel.addEventListener("submit", runCrawl);
 els.setupClose.addEventListener("click", closeSetup);
 els.modalBackdrop.addEventListener("click", () => {
+  if (!els.helpPanel.classList.contains("hidden")) closeHelp();
   if (!els.setupPanel.classList.contains("hidden")) closeSetup();
   if (!els.siteEditor.classList.contains("hidden")) closeSiteEditor();
   if (!els.typeSettings.classList.contains("hidden")) {
@@ -2904,6 +2992,7 @@ els.modalBackdrop.addEventListener("click", () => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !modalOpen()) return;
+  if (!els.helpPanel.classList.contains("hidden")) closeHelp();
   if (!els.setupPanel.classList.contains("hidden")) closeSetup();
   if (!els.siteEditor.classList.contains("hidden")) {
     if (els.siteDeleteConfirm && !els.siteDeleteConfirm.classList.contains("hidden")) {
@@ -2999,6 +3088,16 @@ els.settingsBtn.addEventListener("click", () => {
   if (modalOpen()) return;
   openTypeSettings();
 });
+if (els.updateBtn) els.updateBtn.addEventListener("click", applyUpdate);
+if (els.helpClose) els.helpClose.addEventListener("click", closeHelp);
+if (els.helpPanel) {
+  els.helpPanel.addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-ext-link]");
+    if (!link) return;
+    event.preventDefault();
+    openOriginal(link.href);
+  });
+}
 els.typeSettings.addEventListener("submit", addType);
 els.typeSettingsClose.addEventListener("click", closeTypeSettings);
 els.siteEditor.addEventListener("submit", saveSite);
@@ -3139,7 +3238,9 @@ renderStats();
 refreshCatalog();
 loadDashboard();
 pingHealth();
+checkUpdate();
 setInterval(pingHealth, 5000);
+setInterval(checkUpdate, 5 * 60 * 1000);
 setInterval(loadDashboard, 4000);
 setInterval(() => {
   if (state.running) loadSources();
