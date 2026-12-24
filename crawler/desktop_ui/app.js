@@ -47,6 +47,7 @@ const state = {
   suppressSiteClick: false,
   catalogStats: null,
   scopeOverride: false,
+  groupScan: null,
 };
 
 const els = {
@@ -230,6 +231,8 @@ function displayMessage(message) {
 }
 
 const LINK_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M6.2 3.2h6.6v6.6h-1.5V5.75L4.72 12.3 3.7 11.28 10.25 4.7H6.2V3.2z"/></svg>`;
+const GROUP_SCAN_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.2v9.6L13.2 8 5.2 3.2z" fill="currentColor"/></svg>`;
+const GROUP_STOP_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="1.6" fill="currentColor"/></svg>`;
 
 function listingTitle(listing) {
   const title = String(listing?.title || "").trim();
@@ -1731,6 +1734,7 @@ function applyEvent(event) {
       syncEngineControls();
       loadDashboard();
       loadSources();
+      if (state.groupScan?.active) setTimeout(runNextGroupScan, 250);
     }
     return;
   }
@@ -1811,6 +1815,7 @@ function applyEvent(event) {
     loadDashboard();
     loadSources();
     maybePromptSaveSite();
+    if (state.groupScan?.active) setTimeout(runNextGroupScan, 250);
   }
   if (event.type !== "hello") appendLog(event);
   renderStats();
@@ -2104,23 +2109,40 @@ function appendGroupSection(section) {
   const expanded = isGroupExpanded(section.id);
   const sources = sitesInGroup(section.id);
   const count = sources.length;
-  const header = document.createElement("button");
-  header.type = "button";
+  const header = document.createElement("div");
+  header.setAttribute("role", "button");
+  header.tabIndex = 0;
   header.className = `group-header${expanded ? " expanded" : ""}`;
   header.dataset.group = section.id;
   header.setAttribute("aria-expanded", expanded ? "true" : "false");
   header.setAttribute("aria-label", `${section.name}, ${count} ${count === 1 ? "site" : "sites"}`);
   header.title = `${expanded ? "Collapse" : "Expand"} ${section.name}`;
+  const scanning = isGroupScanning(section.id);
   header.innerHTML = `
       <span class="group-header-chevron" aria-hidden="true">
         <svg viewBox="0 0 16 16"><path d="M6 3.5 11 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </span>
       <span class="group-header-label">${escapeHtml(section.name)}</span>
+      <button type="button" class="group-scan${scanning ? " running" : ""}" title="${scanning ? `Stop scanning ${escapeHtml(section.name)}` : `Scan all sites in ${escapeHtml(section.name)}`}">
+        ${scanning ? GROUP_STOP_ICON : GROUP_SCAN_ICON}
+      </button>
       <span class="group-header-count">${count}</span>
     `;
   header.addEventListener("click", () => {
     if (modalOpen() || state.suppressSiteClick) return;
     toggleGroupSection(section.id);
+  });
+  header.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target.closest(".group-scan")) return;
+    event.preventDefault();
+    if (modalOpen() || state.suppressSiteClick) return;
+    toggleGroupSection(section.id);
+  });
+  header.querySelector(".group-scan").addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (modalOpen() || state.suppressSiteClick) return;
+    startGroupScan(section);
   });
   els.sourceList.append(header);
   if (!expanded) return;
@@ -2135,6 +2157,115 @@ function appendGroupSection(section) {
   }
   for (const source of sources) appendSourceRow(source, body);
   els.sourceList.append(body);
+}
+
+function isGroupScanning(groupId) {
+  return Boolean(state.groupScan?.active && state.groupScan.groupId === groupId);
+}
+
+function groupScanPayload(site) {
+  const limit = Number(site.crawl_limit || els.limitInput?.value || 8);
+  return {
+    url: site.crawl_url || site.url,
+    site_id: site.id || "",
+    crawl_limit: limit,
+    map_limit: state.skipCrawled ? Math.max(40, limit * 4) : limit,
+    scope: site.scope || "site",
+    intent: site.intent || "",
+    pause_seconds: Number(site.pause_seconds ?? 1),
+    frequency: "once",
+    skip_crawled: state.skipCrawled,
+    bypass: Boolean(state.bypassMode),
+    scope_override: false,
+  };
+}
+
+function startGroupScan(section) {
+  if (state.groupScan?.active) {
+    stopGroupScan();
+    return;
+  }
+  const sources = sitesInGroup(section.id);
+  if (!sources.length) return;
+  state.groupScan = {
+    active: true,
+    groupId: section.id,
+    name: section.name,
+    queue: sources.map((site) => site.id),
+    current: "",
+    stopping: false,
+  };
+  renderGroupScanButtons();
+  runNextGroupScan();
+}
+
+async function runNextGroupScan() {
+  const scan = state.groupScan;
+  if (!scan?.active) return;
+  if (scan.stopping) {
+    finishGroupScan();
+    return;
+  }
+  while (scan.queue.length) {
+    const siteId = scan.queue.shift();
+    const site = state.sites.find((item) => item.id === siteId);
+    if (!site) continue;
+    scan.current = siteId;
+    renderGroupScanButtons();
+    try {
+      const response = await fetch("/api/crawl", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(groupScanPayload(site)),
+      });
+      if (response.status === 409) {
+        // A manual crawl is already running; wait for its done event and retry.
+        scan.queue.unshift(siteId);
+        scan.current = "";
+        return;
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        appendLog({ type: "error", stage: "desktop", message: `${site.name}: ${errorDetail(body, "Scan failed")}` });
+        continue;
+      }
+      state.followLive = true;
+      state.viewingPrevious = false;
+      state.engineRunning = true;
+      return;
+    } catch (error) {
+      appendLog({ type: "error", stage: "desktop", message: `${site.name}: ${error.message}` });
+    }
+  }
+  finishGroupScan();
+}
+
+function stopGroupScan() {
+  const scan = state.groupScan;
+  if (!scan?.active) return;
+  scan.stopping = true;
+  scan.queue = [];
+  renderGroupScanButtons();
+  fetch("/api/stop", { method: "POST" }).catch(() => {});
+}
+
+function finishGroupScan() {
+  state.groupScan = null;
+  renderGroupScanButtons();
+  loadSources();
+}
+
+function renderGroupScanButtons() {
+  for (const header of els.sourceList.querySelectorAll(".group-header")) {
+    const button = header.querySelector(".group-scan");
+    if (!button) continue;
+    const scanning = isGroupScanning(header.dataset.group || "");
+    button.classList.toggle("running", scanning);
+    button.innerHTML = scanning ? GROUP_STOP_ICON : GROUP_SCAN_ICON;
+    const name = header.querySelector(".group-header-label")?.textContent || "group";
+    button.title = scanning ? `Stop scanning ${name}` : `Scan all sites in ${name}`;
+    button.setAttribute("aria-label", button.title);
+  }
 }
 
 function hideGroupEditor() {

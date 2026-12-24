@@ -482,6 +482,41 @@ body.running .engine-core {
   transform: rotate(90deg);
   color: var(--text);
 }
+.group-scan {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+.group-scan svg {
+  width: 13px;
+  height: 13px;
+}
+.group-scan:hover,
+.group-scan:focus-visible {
+  color: var(--accent);
+  background: rgba(255, 122, 61, 0.12);
+}
+.group-scan.running {
+  color: var(--accent);
+  animation: group-scan-pulse 1.4s ease-in-out infinite;
+}
+@keyframes group-scan-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
 .group-header-count {
   flex: 0 0 auto;
   min-width: 1.4em;
