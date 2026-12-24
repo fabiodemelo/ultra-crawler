@@ -3091,5 +3091,122 @@ if (els.terminalLog) {
     { passive: false },
   );
 }
+// ---- Results library (SQLite index over all runs) ----
+const resultsEls = {
+  btn: document.getElementById("resultsBtn"),
+  view: document.getElementById("resultsView"),
+  close: document.getElementById("resultsClose"),
+  search: document.getElementById("resultsSearch"),
+  site: document.getElementById("resultsSite"),
+  meta: document.getElementById("resultsMeta"),
+  list: document.getElementById("resultsList"),
+  workspace: document.getElementById("workspace"),
+};
+const resultsState = { open: false, sitesLoaded: false, timer: 0 };
+
+async function loadResultsSites() {
+  if (resultsState.sitesLoaded) return;
+  try {
+    const response = await fetch("/api/listings/sites");
+    const payload = await response.json();
+    for (const entry of payload.sites || []) {
+      const option = document.createElement("option");
+      option.value = entry.site;
+      option.textContent = `${entry.site} (${entry.count})`;
+      resultsEls.site.appendChild(option);
+    }
+    resultsState.sitesLoaded = true;
+  } catch {
+    // Index may still be building on first startup; retry next open.
+  }
+}
+
+async function loadResults() {
+  const params = new URLSearchParams({
+    q: resultsEls.search.value.trim(),
+    site: resultsEls.site.value,
+    limit: "200",
+  });
+  resultsEls.list.innerHTML = '<li class="results-empty">Searching…</li>';
+  try {
+    const response = await fetch(`/api/listings?${params.toString()}`);
+    const payload = await response.json();
+    const items = payload.items || [];
+    resultsEls.meta.textContent = `${payload.total} result${payload.total === 1 ? "" : "s"}`;
+    resultsEls.list.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.className = "results-empty";
+      empty.textContent = "Nothing matches that search yet.";
+      resultsEls.list.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("li");
+      row.className = "result-item";
+      const main = document.createElement("a");
+      main.className = "result-main";
+      main.href = item.url || "#";
+      if (item.url) {
+        main.target = "_blank";
+        main.rel = "noreferrer";
+      }
+      const title = document.createElement("strong");
+      title.textContent = item.title || item.listing_id || "Untitled";
+      main.appendChild(title);
+      const site = document.createElement("span");
+      site.className = "result-site";
+      site.textContent = item.site;
+      main.appendChild(site);
+      row.appendChild(main);
+      const detail = document.createElement("p");
+      detail.className = "result-detail";
+      const bits = [
+        item.price,
+        item.location,
+        item.status,
+        item.kind,
+        item.date,
+      ].filter(Boolean);
+      detail.textContent = bits.join(" · ") || displayUrl(item.url || "") || "";
+      if (detail.textContent) row.appendChild(detail);
+      if (item.url) {
+        const urlLine = document.createElement("div");
+        urlLine.className = "result-url";
+        urlLine.textContent = displayUrl(item.url, 110);
+        row.appendChild(urlLine);
+      }
+      resultsEls.list.appendChild(row);
+    }
+  } catch {
+    resultsEls.list.innerHTML = '<li class="results-empty">Could not load results.</li>';
+  }
+}
+
+function openResults() {
+  resultsState.open = true;
+  if (resultsEls.workspace) resultsEls.workspace.classList.add("hidden");
+  resultsEls.view.classList.remove("hidden");
+  resultsEls.btn.classList.add("active");
+  loadResultsSites().then(loadResults);
+  resultsEls.search.focus();
+}
+
+function closeResults() {
+  resultsState.open = false;
+  resultsEls.view.classList.add("hidden");
+  resultsEls.btn.classList.remove("active");
+  if (resultsEls.workspace) resultsEls.workspace.classList.remove("hidden");
+}
+
+if (resultsEls.btn) resultsEls.btn.addEventListener("click", () => (resultsState.open ? closeResults() : openResults()));
+if (resultsEls.close) resultsEls.close.addEventListener("click", closeResults);
+if (resultsEls.search)
+  resultsEls.search.addEventListener("input", () => {
+    window.clearTimeout(resultsState.timer);
+    resultsState.timer = window.setTimeout(loadResults, 220);
+  });
+if (resultsEls.site) resultsEls.site.addEventListener("change", loadResults);
+
 connectEvents();
 els.urlInput.focus();

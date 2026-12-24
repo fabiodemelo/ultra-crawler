@@ -7,7 +7,7 @@
     <link rel="icon" href="/ui/favicon.ico" sizes="any" />
     <link rel="icon" href="/ui/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/ui/icon.png" />
-    <link rel="stylesheet" href="/ui/styles.css?v=1.68" />
+    <link rel="stylesheet" href="/ui/styles.css?v=1.69" />
     <script>
       try {
         const pref = localStorage.getItem("ultra-theme") || "system";
@@ -97,6 +97,10 @@
           </button>
           <button type="button" class="status-filter" data-status="new" role="tab" aria-selected="false" title="Not crawled yet">New</button>
         </div>
+        <button type="button" class="results-btn" id="resultsBtn" title="Search everything every scan found">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.6" rx="7.4" ry="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.6 5.6v6.2c0 1.55 3.31 2.8 7.4 2.8s7.4-1.25 7.4-2.8V5.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.6 11.8v6.2c0 1.55 3.31 2.8 7.4 2.8s7.4-1.25 7.4-2.8v-6.2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          Results
+        </button>
         <div class="source-list" id="sourceList" role="list" aria-label="Site groups"></div>
         <div class="rail-foot">
           <div class="stats">
@@ -169,6 +173,24 @@
               <strong id="dashInfo">0</strong>
             </div>
           </div>
+        </section>
+
+        <section class="results-view hidden" id="resultsView">
+          <header class="results-head">
+            <div>
+              <p class="setup-kicker">Library</p>
+              <h2>Results</h2>
+            </div>
+            <button type="button" class="ghost" id="resultsClose">Close</button>
+          </header>
+          <div class="results-controls">
+            <input id="resultsSearch" type="text" maxlength="200" placeholder="Search titles, IDs, locations, URLs…" autocomplete="off" />
+            <select id="resultsSite">
+              <option value="">All sites</option>
+            </select>
+            <span class="results-meta" id="resultsMeta"></span>
+          </div>
+          <ol class="results-list" id="resultsList"></ol>
         </section>
 
         <section class="workspace" id="workspace">
@@ -518,7 +540,7 @@
         <span class="footer-spacer" aria-hidden="true"></span>
         <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
         <span class="footer-right">
-          <span class="footer-version" id="footerVersion">v1.68</span>
+          <span class="footer-version" id="footerVersion">v1.69</span>
           <button type="button" class="footer-refresh" id="refreshBtn" title="Reload the app (Cmd+R)" aria-label="Refresh">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Refresh
@@ -527,6 +549,6 @@
       </footer>
     </div>
     <script src="/ui/radar.js?v=radar5"></script>
-    <script src="/ui/app.js?v=1.68"></script>
+    <script src="/ui/app.js?v=1.69"></script>
   </body>
 </html>

@@ -459,6 +459,9 @@ def _run_harvest(payload: CrawlRequest) -> None:
                 run_dir / f"{source['id']}.desktop.json",
                 {key: value for key, value in result.items() if not key.startswith("_")},
             )
+            from crawler.index import index_run_dir
+
+            index_run_dir(run_dir)
         except OSError:
             pass
     except Exception as exc:  # noqa: BLE001
@@ -539,6 +542,12 @@ def _scheduler_loop() -> None:
 async def _remember_loop() -> None:
     state.loop = asyncio.get_running_loop()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+    try:
+        from crawler.index import sync_new_runs
+
+        threading.Thread(target=sync_new_runs, daemon=True).start()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.get("/api/health")
@@ -917,6 +926,49 @@ def dashboard_payload() -> dict[str, Any]:
         "runs": runs,
         "catalog": catalog,
     }
+
+
+@app.get("/api/listings")
+def list_indexed_listings(
+    q: str = Query(default="", max_length=200),
+    site: str = Query(default="", max_length=120),
+    kind: str = Query(default="", max_length=60),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    from crawler.index import query_listings
+
+    return query_listings(q=q, site=site, kind=kind, limit=limit, offset=offset)
+
+
+@app.get("/api/listings/sites")
+def listing_index_sites() -> dict[str, Any]:
+    from crawler.index import connect
+
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT site, COUNT(*) AS n FROM listings GROUP BY site ORDER BY site COLLATE NOCASE"
+        ).fetchall()
+        return {"sites": [{"site": row["site"], "count": row["n"]} for row in rows]}
+    finally:
+        conn.close()
+
+
+@app.get("/api/index/stats")
+def index_stats() -> dict[str, Any]:
+    from crawler.index import stats
+
+    return stats()
+
+
+@app.post("/api/listings/synced")
+def mark_listings_synced(payload: dict[str, Any]) -> dict[str, Any]:
+    from crawler.index import mark_synced
+
+    ids = [int(i) for i in (payload.get("ids") or []) if isinstance(i, int)]
+    updated = mark_synced(ids)
+    return {"ok": True, "updated": updated}
 
 
 @app.get("/api/dashboard")
