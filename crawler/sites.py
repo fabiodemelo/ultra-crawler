@@ -133,7 +133,7 @@ def normalize_site(payload: dict[str, Any], *, existing_ids: set[str], site_id: 
     if frequency not in FREQUENCIES:
         raise ValueError("Frequency must be once, hourly, 6h, or daily")
     try:
-        pause_seconds = float(payload.get("pause_seconds", 1))
+        pause_seconds = float(payload.get("pause_seconds", 3))
         crawl_limit = int(payload.get("crawl_limit", 8))
     except (TypeError, ValueError) as exc:
         raise ValueError("Pause and page limit must be numbers") from exc
@@ -249,7 +249,7 @@ def _seed_sites() -> list[dict[str, Any]]:
             "kind": kind if kind in type_ids() else fallback_kind(),
             "kinds": [kind if kind in type_ids() else fallback_kind()],
             "scope": "site",
-            "pause_seconds": 1,
+            "pause_seconds": 3,
             "frequency": "once",
             "crawl_limit": 8,
         }

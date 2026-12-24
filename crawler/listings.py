@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import random
 import re
 import threading
 import time
@@ -1314,14 +1315,20 @@ def harvest_source(
     def pause_between_pages() -> None:
         if pause_seconds <= 0:
             return
+        # Jitter every gap: a fixed pause looks mechanical and still trips
+        # rate limits in bursts. Each page waits a random time between the
+        # configured pause and 1.5x it (floor +2s for small values), so a
+        # 3s setting produces 3-5s waits like a real browsing session.
+        upper = max(pause_seconds + 2.0, pause_seconds * 1.5)
+        delay = random.uniform(pause_seconds, upper)
         emit(
             {
                 "type": "log",
                 "level": "ok",
-                "message": f"Pausing {pause_seconds:g}s between pages",
+                "message": f"Pausing {delay:.1f}s between pages",
             }
         )
-        deadline = time.time() + pause_seconds
+        deadline = time.time() + delay
         while time.time() < deadline:
             if stopped():
                 return

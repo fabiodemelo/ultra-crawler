@@ -346,7 +346,7 @@ function suggestedSearchPace(url) {
 }
 
 function usingDefaultPace(pause, pages) {
-  return Number(pause || 1) === 1 && Number(pages || 8) === 8;
+  return Number(pause || 3) === 3 && Number(pages || 8) === 8;
 }
 
 function applySearchSuggestion(url, saved) {
@@ -858,7 +858,7 @@ function sitePayload() {
     exclude_paths: linesOf(els.siteExclude.value),
     scope: els.siteScope.value,
     intent: els.siteIntent.value.trim(),
-    pause_seconds: Number(els.sitePause.value || 1),
+    pause_seconds: Number(els.sitePause.value || 3),
     frequency: els.siteFrequency.value,
     crawl_limit: Number(els.siteLimit.value || 8),
     group: els.siteGroup ? els.siteGroup.value : "",
@@ -880,7 +880,7 @@ function siteRecordPayload(site) {
     exclude_paths: site.exclude_paths || [],
     scope: site.scope || "site",
     intent: site.intent || "",
-    pause_seconds: site.pause_seconds ?? 1,
+    pause_seconds: site.pause_seconds ?? 3,
     frequency: site.frequency || "once",
     crawl_limit: site.crawl_limit || 8,
     group: site.group || "",
@@ -1168,7 +1168,7 @@ function fillSiteEditor(site) {
   const pace = suggestedSearchPace(siteUrl);
   const useSuggestion = isSearchTarget(siteUrl) && usingDefaultPace(site?.pause_seconds, site?.crawl_limit);
   els.siteLimit.value = String(useSuggestion ? pace.pages : site?.crawl_limit || 8);
-  els.sitePause.value = String(useSuggestion ? pace.pause : site?.pause_seconds ?? 1);
+  els.sitePause.value = String(useSuggestion ? pace.pause : site?.pause_seconds ?? 3);
   els.siteFrequency.value = site?.frequency || "once";
   els.siteIntent.value = site?.intent || "";
   els.siteIntentField.classList.toggle("hidden", !needsQuery(els.siteScope.value));
@@ -1210,7 +1210,7 @@ function draftSiteFromCrawl() {
     crawl_url: url && normalizeUrl(url) !== normalizeUrl(home) ? url : "",
     scope: crawl.scope || state.scope || "site",
     intent: crawl.intent || state.intent || "",
-    pause_seconds: crawl.pause_seconds ?? 1,
+    pause_seconds: crawl.pause_seconds ?? 3,
     frequency: crawl.frequency || "once",
     crawl_limit: crawl.crawl_limit || 8,
     kinds: [],
@@ -1441,7 +1441,7 @@ function openSetup() {
     applyCategory(state.scope || saved?.scope || "site", els.categoryQuery?.value || saved?.intent || state.intent || "");
   }
   els.intentInput.value = state.intent || saved?.intent || "";
-  els.pauseInput.value = String(saved?.pause_seconds ?? site?.pause_seconds ?? 1);
+  els.pauseInput.value = String(saved?.pause_seconds ?? site?.pause_seconds ?? 3);
   els.frequencyInput.value = saved?.frequency || site?.frequency || "once";
   els.setupLimitInput.value = String(saved?.crawl_limit || site?.crawl_limit || els.limitInput.value || 8);
   applySearchSuggestion(url, saved);
@@ -2180,7 +2180,7 @@ function groupScanPayload(site) {
     map_limit: state.skipCrawled ? Math.max(40, limit * 4) : limit,
     scope: site.scope || "site",
     intent: site.intent || "",
-    pause_seconds: Number(site.pause_seconds ?? 1),
+    pause_seconds: Number(site.pause_seconds ?? 3),
     frequency: "once",
     skip_crawled: state.skipCrawled,
     bypass: Boolean(state.bypassMode),

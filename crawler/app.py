@@ -72,7 +72,7 @@ class CrawlRequest(BaseModel):
     map_limit: int = Field(default=40, ge=1, le=200)
     scope: str = Field(default="site")
     intent: str = Field(default="", max_length=200)
-    pause_seconds: float = Field(default=1, ge=0, le=30)
+    pause_seconds: float = Field(default=3, ge=0, le=30)
     frequency: str = Field(default="once")
     skip_crawled: bool = False
     scope_override: bool = False
@@ -157,7 +157,7 @@ class SiteRequest(BaseModel):
     exclude_paths: list[str] | str = Field(default_factory=list)
     scope: str = "site"
     intent: str = Field(default="", max_length=200)
-    pause_seconds: float = Field(default=1, ge=0, le=30)
+    pause_seconds: float = Field(default=3, ge=0, le=30)
     frequency: str = "once"
     crawl_limit: int = Field(default=8, ge=1, le=40)
     group: str | None = None
