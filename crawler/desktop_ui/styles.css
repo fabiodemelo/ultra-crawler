@@ -625,12 +625,11 @@ body.running .engine-core {
   align-self: center;
   background: var(--faint);
 }
+/* Status dot: green = got listings, orange = crawled but no listings,
+   red = blocked or could not crawl. */
 .source-status.listings { background: #3dcc6f; }
-.source-status.crawled { background: #ff5c5c; }
-.source-status.failed {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--faint);
-}
+.source-status.crawled { background: #ff9f43; }
+.source-status.failed { background: #ff5c5c; }
 .source-scan,
 .source-edit {
   width: 24px;
