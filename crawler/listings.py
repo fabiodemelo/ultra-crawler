@@ -56,7 +56,20 @@ class CrawlStopped(Exception):
     """Raised when the user stops a crawl during a blocking engine call."""
 
 
-def run_interruptible(fn: Callable[[], Any], should_stop: StopFn | None = None) -> Any:
+IDLE_HEARTBEAT_SECONDS = 20.0
+
+
+def run_interruptible(
+    fn: Callable[[], Any],
+    should_stop: StopFn | None = None,
+    idle_note: Callable[[float], None] | None = None,
+) -> Any:
+    """Run fn on a worker thread so a slow page can still be interrupted.
+
+    idle_note, when given, fires every IDLE_HEARTBEAT_SECONDS with the
+    elapsed time so callers can emit a heartbeat and the UI proves the
+    crawl is alive while one heavy page loads.
+    """
     if should_stop and should_stop():
         raise CrawlStopped()
     box: dict[str, Any] = {}
@@ -69,10 +82,20 @@ def run_interruptible(fn: Callable[[], Any], should_stop: StopFn | None = None) 
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
+    started = time.monotonic()
+    last_note = started
     while thread.is_alive():
         if should_stop and should_stop():
             raise CrawlStopped()
         thread.join(0.2)
+        if idle_note is not None:
+            now = time.monotonic()
+            if now - last_note >= IDLE_HEARTBEAT_SECONDS:
+                last_note = now
+                try:
+                    idle_note(now - started)
+                except Exception:  # noqa: BLE001
+                    pass
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -973,7 +996,7 @@ def harvest_source(
                 }
             )
             return False
-        client = make_client(timeout=max(120.0, timeout_ms / 1000 + 30))
+        client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
         emit({"type": "log", "level": "ok", "message": "Firecrawl Local restarted"})
         return True
 
@@ -1034,7 +1057,17 @@ def harvest_source(
             # wall document the first attempt just hit.
             kwargs["max_age"] = 0
         try:
-            doc = run_interruptible(lambda: client.scrape(url, **kwargs), stopped)
+            doc = run_interruptible(
+                lambda: client.scrape(url, **kwargs),
+                stopped,
+                idle_note=lambda secs: emit(
+                    {
+                        "type": "log",
+                        "level": "warn",
+                        "message": f"Still reading {url} · {secs:.0f}s elapsed",
+                    }
+                ),
+            )
         except CrawlStopped:
             raise
         except Exception as exc:
@@ -1058,7 +1091,9 @@ def harvest_source(
             ):
                 raise
             # A timed-out or 502ed page gets fresh live retries before we give
-            # up, using the wall cooldown when a stealth browser is unavailable.
+            # up. The 30s wall cooldown only helps bot walls and Zillow-style
+            # navigation 502s; a plain engine-level hang just wastes the wait,
+            # so those retry after a short pause instead.
             nonlocal timeout_retries
             if timeout_retries > 0:
                 timeout_retries -= 1
@@ -1069,7 +1104,8 @@ def harvest_source(
                         "message": f"Navigation timed out, retrying scrape ({timeout_retries} retries left)",
                     }
                 )
-                if stealth_unusable() and wall_cooldown():
+                wall_like = "502" in lowered or "navigation failed" in lowered
+                if wall_like and bypass and stealth_unusable() and wall_cooldown():
                     if stopped():
                         raise CrawlStopped()
                     return scrape_page(url, fresh=True)
@@ -1525,7 +1561,7 @@ def cmd_listings(args: argparse.Namespace) -> int:
     timeout_ms = int(defaults.get("timeout_ms", 60000))
     map_limit = int(args.map_limit or defaults.get("listings_map_limit") or 80)
     crawl_limit = int(args.crawl_limit or defaults.get("listings_crawl_limit") or 15)
-    client = make_client(timeout=max(120.0, timeout_ms / 1000 + 30))
+    client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
     run_dir = new_run_dir()
     summaries: list[dict[str, Any]] = []
 

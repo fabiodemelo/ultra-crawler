@@ -419,7 +419,7 @@ def _run_harvest(payload: CrawlRequest) -> None:
         source = dict(state.source) if state.source else _source_for_crawl(payload)
         options = dict(state.options)
     timeout_ms = int(defaults.get("timeout_ms", 60000))
-    client = make_client(timeout=max(120.0, timeout_ms / 1000 + 30))
+    client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
     scope, intent = _resolved_crawl_scope(payload, source)
     try:
         result = harvest_source(
