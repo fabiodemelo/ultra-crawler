@@ -1462,6 +1462,46 @@ body.modal-open .bottom-bar {
   gap: 10px;
 }
 
+/* Setup panel: the two display options live in one card instead of floating free. */
+.display-setup {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #121212;
+}
+.setup-grid .display-setup label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.setup-grid .display-setup label.display-photo {
+  justify-self: start;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #0d0d0d;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.setup-grid .display-setup label.display-photo:hover { border-color: rgba(255, 255, 255, 0.3); }
+.setup-grid .display-setup label.display-photo:has(input:checked) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.setup-grid .display-setup label.display-photo input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.setup-grid .display-setup select { justify-self: end; }
+
 .site-editor {
   top: 16px;
   bottom: 86px;
@@ -1964,6 +2004,9 @@ html[data-theme="light"] .btn-radar {
 }
 html[data-theme="light"] .inspector pre { color: #3a342c; }
 html[data-theme="light"] .setup fieldset label { background: #f6f1e8; }
+html[data-theme="light"] .display-setup { background: #f6f1e8; }
+html[data-theme="light"] .setup-grid .display-setup label.display-photo { background: #fffdf8; }
+html[data-theme="light"] .setup-grid .display-setup label.display-photo:hover { border-color: rgba(32, 26, 18, 0.3); }
 html[data-theme="light"] .category::after,
 html[data-theme="light"] .settings-btn::after,
 html[data-theme="light"] .setup,
@@ -2011,6 +2054,10 @@ html[data-theme="light"] .dashboard .dash-info span { color: #1f7a5c; }
 html[data-theme="light"] .card:hover,
 html[data-theme="light"] .listing:hover { border-color: rgba(32, 26, 18, 0.22); }
 html[data-theme="light"] .modal-backdrop { background: rgba(48, 36, 20, 0.45); }
+
+@media (max-width: 520px) {
+  .display-setup { grid-template-columns: 1fr; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .live-dot.on,
