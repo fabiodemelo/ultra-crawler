@@ -1997,7 +1997,7 @@ function sitesInGroup(groupId) {
     .sort((a, b) => compareGroupNames(a.name, b.name));
 }
 
-const STATUS_FILTERS = ["all", "green", "red", "new"];
+const STATUS_FILTERS = ["all", "green", "orange", "red", "new"];
 
 function savedStatusFilter() {
   try {
@@ -2019,7 +2019,8 @@ function siteMatchesStatusFilter(site) {
   if (filter === "all") return true;
   const status = siteTestStatus(site);
   if (filter === "green") return status === "listings";
-  if (filter === "red") return status === "crawled";
+  if (filter === "orange") return status === "crawled";
+  if (filter === "red") return status === "failed";
   if (filter === "new") return !status;
   return true;
 }
@@ -2027,6 +2028,7 @@ function siteMatchesStatusFilter(site) {
 function emptySourceMessage(grouped = false) {
   const filter = STATUS_FILTERS.includes(state.statusFilter) ? state.statusFilter : "all";
   if (filter === "green") return grouped ? "No green sites in this group." : "No green sites.";
+  if (filter === "orange") return grouped ? "No orange sites in this group." : "No orange sites.";
   if (filter === "red") return grouped ? "No red sites in this group." : "No red sites.";
   if (filter === "new") return grouped ? "No new sites in this group." : "No new sites.";
   return grouped ? "No sites in this group yet." : "No sites yet.";

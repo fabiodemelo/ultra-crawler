@@ -7,7 +7,7 @@
     <link rel="icon" href="/ui/favicon.ico" sizes="any" />
     <link rel="icon" href="/ui/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/ui/icon.png" />
-    <link rel="stylesheet" href="/ui/styles.css?v=1.70" />
+    <link rel="stylesheet" href="/ui/styles.css?v=1.71" />
     <script>
       try {
         const pref = localStorage.getItem("ultra-theme") || "system";
@@ -89,11 +89,14 @@
         <p class="group-error hidden" id="groupError" role="status" aria-live="polite"></p>
         <div class="status-filters" id="statusFilters" role="tablist" aria-label="Site status">
           <button type="button" class="status-filter active" data-status="all" role="tab" aria-selected="true">All</button>
-          <button type="button" class="status-filter" data-status="green" role="tab" aria-selected="false" title="Last scan got listings">
-            <span class="status-filter-dot listings" aria-hidden="true"></span>Green
+          <button type="button" class="status-filter dot-only" data-status="green" role="tab" aria-selected="false" title="Green — last scan got listings">
+            <span class="status-filter-dot listings" aria-hidden="true"></span>
           </button>
-          <button type="button" class="status-filter" data-status="red" role="tab" aria-selected="false" title="Crawled, no listings">
-            <span class="status-filter-dot crawled" aria-hidden="true"></span>Red
+          <button type="button" class="status-filter dot-only" data-status="orange" role="tab" aria-selected="false" title="Orange — crawled, no listings">
+            <span class="status-filter-dot crawled" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="status-filter dot-only" data-status="red" role="tab" aria-selected="false" title="Red — blocked or could not crawl">
+            <span class="status-filter-dot failed" aria-hidden="true"></span>
           </button>
           <button type="button" class="status-filter" data-status="new" role="tab" aria-selected="false" title="Not crawled yet">New</button>
         </div>
@@ -557,7 +560,7 @@
         <span class="footer-spacer" aria-hidden="true"></span>
         <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
         <span class="footer-right">
-          <span class="footer-version" id="footerVersion">v1.70</span>
+          <span class="footer-version" id="footerVersion">v1.71</span>
           <button type="button" class="footer-refresh" id="refreshBtn" title="Reload the app (Cmd+R)" aria-label="Refresh">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Refresh
@@ -566,6 +569,6 @@
       </footer>
     </div>
     <script src="/ui/radar.js?v=radar5"></script>
-    <script src="/ui/app.js?v=1.70"></script>
+    <script src="/ui/app.js?v=1.71"></script>
   </body>
 </html>

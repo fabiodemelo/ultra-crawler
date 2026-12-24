@@ -618,7 +618,9 @@ html[data-theme="light"] .group-filter input { background: #fffdf8; }
   flex: 0 0 7px;
 }
 .status-filter-dot.listings { background: #3dcc6f; }
-.status-filter-dot.crawled { background: #ff5c5c; }
+.status-filter-dot.crawled { background: #ff9f43; }
+.status-filter-dot.failed { background: #ff5c5c; }
+.status-filter.dot-only { padding: 6px 10px; }
 
 .source-list {
   display: flex;
