@@ -1970,7 +1970,9 @@ function orderedGroupSections() {
 }
 
 function sitesInGroup(groupId) {
-  return state.sites.filter((site) => siteGroupId(site) === groupId && siteMatchesStatusFilter(site));
+  return state.sites
+    .filter((site) => siteGroupId(site) === groupId && siteMatchesStatusFilter(site))
+    .sort((a, b) => compareGroupNames(a.name, b.name));
 }
 
 const STATUS_FILTERS = ["all", "green", "red", "new"];
