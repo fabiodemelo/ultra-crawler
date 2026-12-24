@@ -6,6 +6,11 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+// Same reload as Cmd+R, for anyone who misses the keyboard shortcut.
+document.getElementById("refreshBtn")?.addEventListener("click", () => {
+  window.location.reload();
+});
+
 const state = {
   running: false,
   phase: "idle",

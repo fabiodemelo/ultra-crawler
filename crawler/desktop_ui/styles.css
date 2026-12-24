@@ -1808,7 +1808,23 @@ body.modal-open .bottom-bar {
 }
 .app-footer a:hover { color: var(--accent); }
 .footer-credit { justify-self: center; text-align: center; }
-.footer-version { justify-self: end; }
+.footer-right { justify-self: end; display: inline-flex; align-items: center; gap: 10px; }
+.footer-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.footer-refresh svg { width: 12px; height: 12px; }
+.footer-refresh:hover { color: var(--accent); border-color: var(--accent); }
+.footer-refresh:active svg { transform: rotate(-90deg); }
 
 @media (max-width: 980px) {
   .shell { grid-template-columns: 220px 1fr; }
