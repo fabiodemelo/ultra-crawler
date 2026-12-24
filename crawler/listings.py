@@ -997,6 +997,11 @@ def harvest_source(
     wall_retry_budget = max(1, min(3, max(0, int(crawl_limit or 0)) // 2))
     wall_retries = wall_retry_budget
 
+    # Heavy pages (Zillow search-state URLs) can blow past the engine's
+    # internal navigation timeout and come back as a 502. A small fresh-retry
+    # budget keeps one slow page from killing the whole run.
+    timeout_retries = 2
+
     def stealth_unusable() -> bool:
         return stealth is None or stealth.failed
 
@@ -1047,15 +1052,31 @@ def harvest_source(
                 if stopped():
                     raise CrawlStopped()
                 return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
-            if _engine_tab_dead(message) or "timeout" in lowered or "timed out" in lowered:
+            if not any(
+                bit in lowered for bit in ("timeout", "timed out", "502", "navigation failed")
+            ):
                 raise
-            if "502" not in message:
-                raise
-            emit({"type": "log", "level": "warn", "message": "Engine tab died, retrying scrape"})
-            time.sleep(1.5)
-            if stopped():
-                raise CrawlStopped()
-            return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
+            # A timed-out or 502ed page gets fresh live retries before we give
+            # up, using the wall cooldown when a stealth browser is unavailable.
+            nonlocal timeout_retries
+            if timeout_retries > 0:
+                timeout_retries -= 1
+                emit(
+                    {
+                        "type": "log",
+                        "level": "warn",
+                        "message": f"Navigation timed out, retrying scrape ({timeout_retries} retries left)",
+                    }
+                )
+                if stealth_unusable() and wall_cooldown():
+                    if stopped():
+                        raise CrawlStopped()
+                    return scrape_page(url, fresh=True)
+                time.sleep(1.5)
+                if stopped():
+                    raise CrawlStopped()
+                return scrape_page(url, fresh=True)
+            raise
         doc_dict = _doc_to_dict(doc)
         if _bot_wall_doc(doc_dict):
             fallback = fetch_via_stealth(url)
@@ -1189,16 +1210,20 @@ def harvest_source(
                     if stopped():
                         raise CrawlStopped()
                     mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
-                elif "timeout" in lowered or "timed out" in lowered:
-                    raise
-                elif "502" not in message and "receiver is gone" not in message:
-                    raise
-                else:
-                    emit({"type": "log", "level": "warn", "message": "Engine tab died, retrying map"})
+                elif (
+                    "502" in message
+                    or "receiver is gone" in message
+                    or "timeout" in lowered
+                    or "timed out" in lowered
+                ):
+                    # Timeouts and engine hiccups both get one retry.
+                    emit({"type": "log", "level": "warn", "message": "Map navigation hiccup, retrying once"})
                     time.sleep(1.5)
                     if stopped():
                         raise CrawlStopped()
                     mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
+                else:
+                    raise
             mapped_links = getattr(mapped, "links", None)
             if mapped_links is None and isinstance(mapped, dict):
                 mapped_links = mapped.get("links") or mapped.get("urls") or []
@@ -1239,7 +1264,10 @@ def harvest_source(
             errors.append(f"map: {exc}")
             emit({"type": "error", "stage": "map", "message": str(exc)})
 
-    if bypass and not stopped():
+    # Sitemap rescue: always in bypass mode, and for any run where the start
+    # page itself could not be read (timeout, 502), so one slow page cannot
+    # wipe the whole listing inventory.
+    if not stopped() and (bypass or start_block is None):
         try:
             sitemap_hits = run_interruptible(
                 lambda: sitemap_urls(start, limit=max(map_budget, 100)), stopped
@@ -1257,7 +1285,7 @@ def harvest_source(
                 {
                     "type": "log",
                     "level": "ok",
-                    "message": f"Sitemap discovery added {len(fresh)} URLs in bypass mode",
+                    "message": f"Sitemap discovery added {len(fresh)} URLs",
                 }
             )
             scope_name = str(source.get("scope") or "site")
