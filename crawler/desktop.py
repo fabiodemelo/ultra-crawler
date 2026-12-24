@@ -15,7 +15,33 @@ from crawler.app import UI_DIR, app
 ICON_PNG = UI_DIR / "icon.png"
 
 
+APP_TITLE = "Ultra - Web Crawler"
+
+
+def _set_app_identity() -> None:
+    """macOS shows the interpreter name in the menu bar/Dock for unbundled
+    apps. Override the bundle and process names so the app presents itself."""
+    try:
+        from Foundation import NSBundle, NSProcessInfo
+    except ImportError:
+        return
+    try:
+        NSProcessInfo.processInfo().setProcessName_(APP_TITLE)
+    except Exception:
+        pass
+    try:
+        bundle = NSBundle.mainBundle()
+        if bundle:
+            info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+            if info:
+                info["CFBundleName"] = APP_TITLE
+                info["CFBundleDisplayName"] = APP_TITLE
+    except Exception:
+        pass
+
+
 def _set_dock_icon() -> None:
+    _set_app_identity()
     if not ICON_PNG.exists():
         return
     try:
@@ -68,8 +94,9 @@ def _open_window(url: str) -> None:
         raise RuntimeError(
             "pywebview is not installed. Run: uv pip install pywebview"
         ) from exc
+    _set_app_identity()
     webview.create_window(
-        title="Ultra - Web Crawler",
+        title=APP_TITLE,
         url=url,
         width=1320,
         height=860,
@@ -86,7 +113,7 @@ def run(host: str = "127.0.0.1", port: int = 8765, web: bool = False) -> int:
     port = _free_port(host, port)
     server = _serve(host, port)
     url = f"http://{host}:{port}/"
-    print(f"Ultra - Web Crawler: {url}", flush=True)
+    print(f"{APP_TITLE}: {url}", flush=True)
     try:
         if web:
             webbrowser.open(url)
