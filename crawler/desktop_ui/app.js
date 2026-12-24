@@ -179,6 +179,8 @@ const els = {
   inspectClose: document.getElementById("inspectClose"),
   composer: document.getElementById("composer"),
   urlInput: document.getElementById("urlInput"),
+  urlClear: document.getElementById("urlClear"),
+  composerEngine: document.getElementById("composerEngine"),
   limitInput: document.getElementById("limitInput"),
   goBtn: document.getElementById("goBtn"),
   stopBtn: document.getElementById("stopBtn"),
@@ -1231,6 +1233,13 @@ function maybePromptSaveSite() {
   els.saveSitePrompt.classList.remove("hidden");
 }
 
+function setDomainLocked(locked) {
+  els.urlInput.readOnly = locked;
+  els.urlInput.classList.toggle("locked", locked);
+  els.urlInput.title = locked ? "Saved site URL — use the pencil to edit it" : "";
+  if (els.urlClear) els.urlClear.classList.toggle("hidden", !locked);
+}
+
 function markSelectedSite(source) {
   state.selectedSite = source;
   for (const node of els.sourceList.querySelectorAll(".source")) {
@@ -1238,6 +1247,7 @@ function markSelectedSite(source) {
   }
   els.urlInput.value = source.crawl_url || source.url;
   els.limitInput.value = String(source.crawl_limit || els.limitInput.value || 8);
+  setDomainLocked(true);
   state.scopeOverride = false;
   state.displayPhoto = siteShowsPhotos(source);
   applyCategory(source.scope || "site", source.intent || "");
@@ -1428,6 +1438,17 @@ function closeTypeSettings() {
   syncModalBackdrop();
 }
 
+function syncSetupInputs(site) {
+  const url = els.urlInput.value.trim();
+  const saved = loadSetup(url);
+  els.intentInput.value = state.intent || saved?.intent || "";
+  els.pauseInput.value = String(saved?.pause_seconds ?? site?.pause_seconds ?? 3);
+  els.frequencyInput.value = saved?.frequency || site?.frequency || "once";
+  els.setupLimitInput.value = String(saved?.crawl_limit || site?.crawl_limit || els.limitInput.value || 8);
+  applySearchSuggestion(url, saved);
+  els.limitInput.value = els.setupLimitInput.value;
+}
+
 function openSetup() {
   const url = els.urlInput.value.trim();
   if (!url) {
@@ -1445,12 +1466,7 @@ function openSetup() {
   } else {
     applyCategory(state.scope || saved?.scope || "site", els.categoryQuery?.value || saved?.intent || state.intent || "");
   }
-  els.intentInput.value = state.intent || saved?.intent || "";
-  els.pauseInput.value = String(saved?.pause_seconds ?? site?.pause_seconds ?? 3);
-  els.frequencyInput.value = saved?.frequency || site?.frequency || "once";
-  els.setupLimitInput.value = String(saved?.crawl_limit || site?.crawl_limit || els.limitInput.value || 8);
-  applySearchSuggestion(url, saved);
-  els.limitInput.value = els.setupLimitInput.value;
+  syncSetupInputs(site);
   applyDisplaySettings();
   syncIntentField();
   els.setupPanel.classList.remove("hidden");
@@ -2111,6 +2127,7 @@ function appendSourceRow(source, parent) {
     state.selectedSite = source;
     state.scopeOverride = false;
     els.urlInput.value = source.crawl_url || source.url;
+    setDomainLocked(true);
     if (source.scope) applyCategory(source.scope, source.intent || "");
     for (const node of els.sourceList.querySelectorAll(".source")) {
       node.classList.toggle("active", node.dataset.siteId === source.id);
@@ -2580,6 +2597,7 @@ async function deleteSite(site) {
     if (state.selectedSite?.id === site.id) {
       state.selectedSite = null;
       els.urlInput.value = "";
+      setDomainLocked(false);
     }
     closeSiteEditor();
     await loadSources();
@@ -2621,12 +2639,20 @@ async function pingHealth() {
     els.engineText.textContent = payload.ok
       ? `${payload.engine.engine || "Firecrawl"} ${payload.engine.version || ""}`.trim()
       : payload.engine.error || "Engine offline";
+    if (els.composerEngine) {
+      els.composerEngine.dataset.ok = els.enginePill.dataset.ok;
+      els.composerEngine.title = els.engineText.textContent;
+    }
     if (payload.version && els.footerVersion) {
       els.footerVersion.textContent = `v${payload.version}`;
     }
   } catch {
     els.enginePill.dataset.ok = "false";
     els.engineText.textContent = "Engine offline";
+    if (els.composerEngine) {
+      els.composerEngine.dataset.ok = "false";
+      els.composerEngine.title = "Engine offline";
+    }
   }
 }
 
@@ -2634,20 +2660,28 @@ function startCrawl(event) {
   event.preventDefault();
   if (modalOpen()) return;
   const typed = els.urlInput.value.trim();
-  const selected = state.selectedSite;
-  const matched = savedSiteForUrl(typed);
-  const selectedUrl = selected ? normalizeUrl(selected.crawl_url || selected.url) : "";
-  const selectedHome = selected ? normalizeUrl(selected.url) : "";
-  const typedUrl = normalizeUrl(typed);
-  if (selected && typedUrl && typedUrl !== selectedUrl && typedUrl !== selectedHome) {
-    state.selectedSite = matched || null;
-    if (!state.scopeOverride) {
-      if (matched) applyCategory(matched.scope || "site", matched.intent || "");
-    }
-  } else if (!selected && matched) {
-    state.selectedSite = matched;
-    if (!state.scopeOverride) applyCategory(matched.scope || "site", matched.intent || "");
+  if (!typed) {
+    els.urlInput.focus();
+    return;
   }
+  const matched = savedSiteForUrl(typed);
+  if (matched) {
+    // Known site: crawl immediately with its saved settings — no setup panel.
+    state.selectedSite = matched;
+    state.scopeOverride = false;
+    els.urlInput.value = matched.crawl_url || matched.url;
+    setDomainLocked(true);
+    for (const node of els.sourceList.querySelectorAll(".source")) {
+      node.classList.toggle("active", node.dataset.siteId === matched.id);
+    }
+    applyCategory(matched.scope || "site", matched.intent || "");
+    syncSetupInputs(matched);
+    runCrawl(event);
+    return;
+  }
+  // Unknown site: open the setup panel ("new crawl settings") to collect settings first.
+  state.selectedSite = null;
+  setDomainLocked(false);
   openSetup();
 }
 
@@ -2730,6 +2764,14 @@ if (els.blockReportLink) {
   });
 }
 els.composer.addEventListener("submit", startCrawl);
+if (els.urlClear) {
+  els.urlClear.addEventListener("click", () => {
+    state.selectedSite = null;
+    setDomainLocked(false);
+    els.urlInput.value = "";
+    els.urlInput.focus();
+  });
+}
 els.setupPanel.addEventListener("submit", runCrawl);
 els.setupClose.addEventListener("click", closeSetup);
 els.modalBackdrop.addEventListener("click", () => {
