@@ -22,6 +22,7 @@ from crawler.cli import (
     _metadata,
     cmd_health,
 )
+from crawler.browser import shared_stealth_browser
 from crawler.client import make_client, restart_local_engine
 from crawler.types import fallback_kind
 from crawler.extract import (
@@ -174,6 +175,8 @@ TRAP_QUERY_KEYS = {
     "__cf_chl_rt_tk",
     "spam",
 }
+BYPASS_WALL_COOLDOWN_SECONDS = 30
+
 CHALLENGE_MARKERS = (
     "press & hold to confirm you are",
     "access to this page has been denied",
@@ -369,6 +372,22 @@ def challenge_reason(
     return None
 
 
+def _bot_wall_doc(doc: dict[str, Any]) -> bool:
+    """True when a scraped page is a bot wall a stealth browser might pass.
+
+    Narrower than challenge_reason: login walls and traps do not count, since
+    the stealth browser would hit the same wall."""
+    meta = _metadata(doc)
+    code = meta.get("status_code") or meta.get("statusCode")
+    if isinstance(code, int) and code in CHALLENGE_STATUS:
+        return True
+    text = f"{meta.get('title') or ''}\n{doc.get('markdown') or ''}".lower()
+    if any(marker in text for marker in CHALLENGE_MARKERS):
+        return True
+    html = str(doc.get("html") or "").lower()
+    return "cf-challenge" in html or "cf-browser-verification" in html
+
+
 def content_fingerprint(title: str, markdown: str) -> str:
     compact = re.sub(r"\s+", " ", f"{title}\n{markdown}").strip().lower()[:800]
     return hashlib.sha1(compact.encode("utf-8", "ignore")).hexdigest()
@@ -526,7 +545,10 @@ def sitemap_urls(start: str, limit: int = 200) -> list[str]:
     """Collect URLs from robots.txt sitemaps plus common sitemap paths.
 
     Bypass mode reads the sitemaps directly, so robots.txt Disallow rules and
-    crawl delays never trim the candidate list.
+    crawl delays never trim the candidate list. Sitemap indexes are expanded
+    one level: their entries point at more sitemaps, not pages, so a single
+    index can otherwise crowd the whole budget (Zillow's robots.txt is mostly
+    gzipped indexes whose real page URLs live in the nested files).
     """
     parsed = urlparse(start)
     if not parsed.scheme or not parsed.netloc:
@@ -540,23 +562,69 @@ def sitemap_urls(start: str, limit: int = 200) -> list[str]:
         pass
     candidates.extend(f"{base}{path}" for path in SITEMAP_PATHS)
     found: list[str] = []
+    child_groups: list[list[str]] = []
     seen: set[str] = set()
-    for candidate in candidates:
-        if len(found) >= limit:
-            break
-        try:
-            body = _plain_get(candidate)
-        except httpx.HTTPError:
-            continue
+
+    def harvest(body: str) -> None:
         for hit in SITEMAP_LOC.findall(body):
             url = hit.strip()
             if not url or url in seen:
                 continue
             seen.add(url)
             found.append(url)
-            if len(found) >= limit:
-                break
-    return found
+
+    direct: list[str] = []
+    for candidate in candidates:
+        try:
+            body = _plain_get(candidate)
+        except httpx.HTTPError:
+            continue
+        if "<sitemapindex" in body.lower():
+            group: list[str] = []
+            for hit in SITEMAP_LOC.findall(body):
+                child = hit.strip()
+                if child and child not in seen:
+                    seen.add(child)
+                    group.append(child)
+            if group:
+                child_groups.append(group)
+        else:
+            direct.append(body)
+    # Cap child fetches: a single index can list thousands of children (Zillow's
+    # off-market index alone has 5000), and each child costs a network round
+    # trip. "latest" children first — they carry the active listings — then
+    # round-robin across index groups so no single sitemap eats the budget.
+    budget = 20 + max(limit // 5, 20)
+    picked = [c for group in child_groups for c in group if "latest" in c][:budget]
+    picked_set = set(picked)
+    queues = [[c for c in group if c not in picked_set] for group in child_groups]
+    while len(picked) < budget and any(queues):
+        for queue in queues:
+            if queue:
+                picked.append(queue.pop(0))
+                if len(picked) >= budget:
+                    break
+    # Nested sitemaps carry the real page URLs, so they come first. Each file
+    # gets a fair share of the budget so one large or irrelevant sitemap (Zillow's
+    # mortgageapi) cannot crowd out the rest; a refill pass spends the remainder.
+    nested: list[str] = []
+    for child in picked:
+        try:
+            body = _plain_get(child)
+        except httpx.HTTPError:
+            continue
+        nested.append(body)
+    share = max(limit // max(len(nested), 1), 1)
+    for body in nested:
+        before = len(found)
+        harvest(body)
+        if len(found) - before > share:
+            del found[before + share :]
+    for body in nested + direct:
+        if len(found) >= limit:
+            break
+        harvest(body)
+    return found[:limit]
 
 
 def page_issue(url: str, status: Any, markdown: str, title: str = "", html: str = "") -> str | None:
@@ -646,6 +714,9 @@ def harvest_source(
     skip_crawled = bool(opts.get("skip_crawled"))
     bypass = bool(opts["bypass"]) if "bypass" in opts else bool(source.get("bypass"))
     fail_limit = CONSECUTIVE_SCRAPE_FAIL_LIMIT * (3 if bypass else 1)
+    # Bypass mode routes bot-walled pages through a shared stealth browser
+    # (CloakBrowser + NopeCHA). It lives for the process lifetime; atexit closes it.
+    stealth = shared_stealth_browser() if bypass else None
     prior_crawled = load_crawled_urls() if skip_crawled else set()
     start = _start_url(source)
     listings: dict[str, dict[str, str]] = {}
@@ -905,15 +976,72 @@ def harvest_source(
         emit({"type": "log", "level": "ok", "message": "Firecrawl Local restarted"})
         return True
 
-    def scrape_page(url: str) -> Any:
+    def fetch_via_stealth(url: str) -> dict[str, Any] | None:
+        """Bypass mode: retry a bot-walled page through the stealth browser."""
+        if stealth is None or stealth.failed or stopped():
+            return None
         try:
-            return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
+            doc = stealth.scrape(url, timeout_ms=min(timeout_ms, 30_000))
+        except Exception as exc:  # noqa: BLE001
+            soft_warn(f"Bypass: stealth browser could not read {url}: {exc}")
+            return None
+        if _bot_wall_doc(doc):
+            soft_warn(f"Bypass: stealth browser still hit a bot wall on {url}")
+            return None
+        emit({"type": "log", "level": "ok", "message": f"Bypass: stealth browser read {url}"})
+        return doc
+
+    # Bypass: a small retry budget instead of a single one-shot, so a walled
+    # start page cannot consume the whole cooldown before the listing pages
+    # even get a turn. One retry per ~2 pages of budget, capped at 3.
+    wall_retry_budget = max(1, min(3, max(0, int(crawl_limit or 0)) // 2))
+    wall_retries = wall_retry_budget
+
+    def stealth_unusable() -> bool:
+        return stealth is None or stealth.failed
+
+    def wall_cooldown() -> bool:
+        """Bypass mode: some sites (Zillow) rate-limit into a temporary wall
+        that cools off after a pause. Wait, then return True to retry once."""
+        nonlocal wall_retries
+        if wall_retries <= 0:
+            return False
+        wall_retries -= 1
+        emit(
+            {
+                "type": "log",
+                "level": "warn",
+                "message": f"Bypass: bot check cool-down, waiting {BYPASS_WALL_COOLDOWN_SECONDS}s before one retry",
+            }
+        )
+        deadline = time.time() + BYPASS_WALL_COOLDOWN_SECONDS
+        while time.time() < deadline:
+            if stopped():
+                return False
+            time.sleep(1.5)
+        return True
+
+    def scrape_page(url: str, fresh: bool = False) -> Any:
+        kwargs = dict(scrape_kwargs)
+        if fresh:
+            # Bypass: force a live render so a retry is not served the cached
+            # wall document the first attempt just hit.
+            kwargs["max_age"] = 0
+        try:
+            doc = run_interruptible(lambda: client.scrape(url, **kwargs), stopped)
         except CrawlStopped:
             raise
         except Exception as exc:
             message = str(exc)
             lowered = message.lower()
             if any(bit in lowered for bit in ("403", "429", "captcha", "challenge", "blocked")):
+                fallback = fetch_via_stealth(url)
+                if fallback is not None:
+                    return fallback
+                if stealth_unusable() and wall_cooldown():
+                    if stopped():
+                        raise CrawlStopped()
+                    return scrape_page(url, fresh=True)
                 raise
             if _engine_tab_dead(message) and recycle_engine():
                 if stopped():
@@ -928,6 +1056,16 @@ def harvest_source(
             if stopped():
                 raise CrawlStopped()
             return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
+        doc_dict = _doc_to_dict(doc)
+        if _bot_wall_doc(doc_dict):
+            fallback = fetch_via_stealth(url)
+            if fallback is not None:
+                return fallback
+            if stealth_unusable() and wall_cooldown():
+                if stopped():
+                    raise CrawlStopped()
+                return scrape_page(url, fresh=True)
+        return doc
 
     page_budget = max(0, int(crawl_limit or 0))
     map_budget = page_budget if page_budget > 0 else max(1, int(map_limit or 1))
@@ -1122,6 +1260,19 @@ def harvest_source(
                     "message": f"Sitemap discovery added {len(fresh)} URLs in bypass mode",
                 }
             )
+            scope_name = str(source.get("scope") or "site")
+            if scope_name in {"listings", "products"}:
+                # The sitemap entries themselves are the listings (Zillow
+                # homedetails and friends); publish them so a later bot wall
+                # on the crawl pages cannot wipe the whole inventory. Crawled
+                # pages still refine titles and fields below.
+                publish_listings(
+                    [
+                        {"url": href, "title": "", "source": "sitemap"}
+                        for href in fresh
+                        if _item_url(href, start, source, defaults)
+                    ]
+                )
 
     if source.get("collect_pages"):
         publish_listings(
@@ -1317,6 +1468,18 @@ def harvest_source(
     return result
 
 
+def _print_event(event: dict[str, Any]) -> None:
+    """CLI visibility for crawl-time logs (bypass warnings, cooldowns, etc.)."""
+    if event.get("type") != "log":
+        return
+    message = str(event.get("message") or "")
+    if not message:
+        return
+    level = str(event.get("level") or "log")
+    marker = "!" if level == "warn" else "\u00b7"
+    print(f"  {marker} {message}", flush=True)
+
+
 def cmd_listings(args: argparse.Namespace) -> int:
     health = cmd_health(args)
     if health != 0:
@@ -1349,6 +1512,7 @@ def cmd_listings(args: argparse.Namespace) -> int:
             timeout_ms,
             crawl_limit,
             map_limit,
+            on_event=_print_event,
             options={
                 "scope": str(source.get("scope") or "listings"),
                 "bypass": bool(getattr(args, "bypass", False)),

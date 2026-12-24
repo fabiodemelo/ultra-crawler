@@ -11,8 +11,10 @@ data/runs/
 data/*.json
 data/*.pid
 data/*.log
+data/*.lock
 data/.crawl4ai/
 data/.crawlee/
+data/nopecha-extension/
 storage/
 vendor/firecrawl/
 .DS_Store

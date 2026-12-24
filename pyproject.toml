@@ -19,6 +19,9 @@ compare = [
   "crawl4ai>=0.9.6,<0.10",
   "crawlee[playwright]>=1.11.8,<2",
 ]
+bypass = [
+  "cloakbrowser>=0.8,<1",
+]
 
 [project.scripts]
 ultra-crawler = "crawler.cli:main"
