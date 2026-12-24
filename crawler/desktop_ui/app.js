@@ -38,6 +38,7 @@ const state = {
   displayPhoto: true,
   listingsPerRow: 4,
   skipCrawled: true,
+  bypassMode: false,
   theme: "system",
   blocked: false,
   emails: [],
@@ -155,6 +156,7 @@ const els = {
   settingsDisplayPhoto: document.getElementById("settingsDisplayPhoto"),
   settingsListingsPerRow: document.getElementById("settingsListingsPerRow"),
   settingsSkipCrawled: document.getElementById("settingsSkipCrawled"),
+  settingsBypass: document.getElementById("settingsBypass"),
   themeOptions: document.getElementById("themeOptions"),
   inspector: document.getElementById("inspector"),
   inspectTitle: document.getElementById("inspectTitle"),
@@ -704,10 +706,12 @@ function loadDisplaySettings() {
     const cols = Number(saved.listingsPerRow || 4);
     state.listingsPerRow = [3, 4, 5, 12].includes(cols) ? cols : 4;
     state.skipCrawled = saved.skipCrawled !== false;
+    state.bypassMode = Boolean(saved.bypassMode);
   } catch {
     state.displayPhoto = true;
     state.listingsPerRow = 4;
     state.skipCrawled = true;
+    state.bypassMode = false;
   }
   saveDisplaySettings();
   applyDisplaySettings();
@@ -720,6 +724,7 @@ function saveDisplaySettings() {
       displayPhoto: state.displayPhoto,
       listingsPerRow: state.listingsPerRow,
       skipCrawled: state.skipCrawled,
+      bypassMode: state.bypassMode,
     }),
   );
 }
@@ -733,6 +738,7 @@ function applyDisplaySettings() {
   if (els.setupListingsPerRow) els.setupListingsPerRow.value = String(state.listingsPerRow);
   if (els.settingsListingsPerRow) els.settingsListingsPerRow.value = String(state.listingsPerRow);
   if (els.settingsSkipCrawled) els.settingsSkipCrawled.checked = state.skipCrawled;
+  if (els.settingsBypass) els.settingsBypass.checked = state.bypassMode;
   if (els.displayBar) els.displayBar.classList.toggle("hidden", !photoScope());
   const setupDisplay = document.querySelector(".display-setup");
   if (setupDisplay) setupDisplay.classList.toggle("hidden", !photoScope());
@@ -1462,6 +1468,7 @@ function crawlPayload() {
     pause_seconds: Number(els.pauseInput.value || 0),
     frequency: els.frequencyInput.value || "once",
     skip_crawled: Boolean(state.skipCrawled),
+    bypass: Boolean(state.bypassMode),
     scope_override: Boolean(state.scopeOverride),
   };
   state.scope = payload.scope;
@@ -2783,6 +2790,12 @@ if (els.settingsDisplayPhoto && els.settingsListingsPerRow) {
 if (els.settingsSkipCrawled) {
   els.settingsSkipCrawled.addEventListener("change", () => {
     state.skipCrawled = Boolean(els.settingsSkipCrawled.checked);
+    saveDisplaySettings();
+  });
+}
+if (els.settingsBypass) {
+  els.settingsBypass.addEventListener("change", () => {
+    state.bypassMode = Boolean(els.settingsBypass.checked);
     saveDisplaySettings();
   });
 }

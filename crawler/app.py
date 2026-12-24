@@ -76,6 +76,7 @@ class CrawlRequest(BaseModel):
     frequency: str = Field(default="once")
     skip_crawled: bool = False
     scope_override: bool = False
+    bypass: bool = False
 
     @field_validator("scope")
     @classmethod
@@ -161,6 +162,7 @@ class SiteRequest(BaseModel):
     crawl_limit: int = Field(default=8, ge=1, le=40)
     group: str | None = None
     display_photo: bool = True
+    bypass: bool = False
 
 
 class SiteGroupRequest(BaseModel):
@@ -438,6 +440,7 @@ def _run_harvest(payload: CrawlRequest) -> None:
                 "intent": options.get("intent") if "intent" in options else intent,
                 "pause_seconds": payload.pause_seconds,
                 "skip_crawled": payload.skip_crawled,
+                "bypass": bool(payload.bypass) or bool(source.get("bypass")),
             },
         )
         page_docs = result.pop("_page_docs", {})
@@ -974,6 +977,7 @@ def start_crawl(payload: CrawlRequest) -> dict[str, Any]:
             "frequency": payload.frequency,
             "crawl_limit": payload.crawl_limit,
             "skip_crawled": payload.skip_crawled,
+            "bypass": bool(payload.bypass) or bool(source.get("bypass")),
         }
         state.started_at = _now()
         state.events = []

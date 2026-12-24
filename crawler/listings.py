@@ -503,6 +503,62 @@ def sam_public_listings(limit: int = 25) -> list[dict[str, str]]:
     return found
 
 
+SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml")
+SITEMAP_LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+BYPASS_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+)
+
+
+def _plain_get(url: str) -> str:
+    response = httpx.get(
+        url,
+        headers={"User-Agent": BYPASS_USER_AGENT},
+        follow_redirects=True,
+        timeout=20.0,
+    )
+    response.raise_for_status()
+    return response.text[:2_000_000]
+
+
+def sitemap_urls(start: str, limit: int = 200) -> list[str]:
+    """Collect URLs from robots.txt sitemaps plus common sitemap paths.
+
+    Bypass mode reads the sitemaps directly, so robots.txt Disallow rules and
+    crawl delays never trim the candidate list.
+    """
+    parsed = urlparse(start)
+    if not parsed.scheme or not parsed.netloc:
+        return []
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    candidates: list[str] = []
+    try:
+        robots_text = _plain_get(f"{base}/robots.txt")
+        candidates.extend(match for match in re.findall(r"(?im)^sitemap:\s*(\S+)", robots_text))
+    except httpx.HTTPError:
+        pass
+    candidates.extend(f"{base}{path}" for path in SITEMAP_PATHS)
+    found: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if len(found) >= limit:
+            break
+        try:
+            body = _plain_get(candidate)
+        except httpx.HTTPError:
+            continue
+        for hit in SITEMAP_LOC.findall(body):
+            url = hit.strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            found.append(url)
+            if len(found) >= limit:
+                break
+    return found
+
+
 def page_issue(url: str, status: Any, markdown: str, title: str = "", html: str = "") -> str | None:
     blocked = challenge_reason(url, status, markdown, title, html)
     if blocked:
@@ -588,6 +644,8 @@ def harvest_source(
     )
     pause_seconds = max(0.0, float(opts.get("pause_seconds") or 0))
     skip_crawled = bool(opts.get("skip_crawled"))
+    bypass = bool(opts["bypass"]) if "bypass" in opts else bool(source.get("bypass"))
+    fail_limit = CONSECUTIVE_SCRAPE_FAIL_LIMIT * (3 if bypass else 1)
     prior_crawled = load_crawled_urls() if skip_crawled else set()
     start = _start_url(source)
     listings: dict[str, dict[str, str]] = {}
@@ -659,6 +717,12 @@ def harvest_source(
     def emit(event: dict[str, Any]) -> None:
         if on_event:
             on_event(event)
+
+    def soft_warn(message: str) -> None:
+        """Record a problem without halting the crawl. Used by bypass mode."""
+        if message not in errors:
+            errors.append(message)
+        emit({"type": "log", "level": "warn", "message": message})
 
     def publish_listings(incoming: list[dict[str, str]]) -> None:
         kept = [item for item in incoming if _item_url(item["url"], start, source, defaults)]
@@ -763,9 +827,17 @@ def harvest_source(
                 }
             )
             if fingerprints.count(fingerprint) >= LOOP_REPEAT_LIMIT:
-                halt(f"Stopped: bot-check loop on {url}", blocked=True)
+                if bypass:
+                    soft_warn(f"Bypass: repeated bot-check loop on {url}, skipping these pages")
+                else:
+                    halt(f"Stopped: bot-check loop on {url}", blocked=True)
             elif consecutive_challenges >= CONSECUTIVE_CHALLENGE_LIMIT:
-                halt("Stopped: repeated bot checks, skipping remaining pages", blocked=True)
+                if bypass:
+                    soft_warn("Bypass: repeated bot checks, pushing through instead of stopping")
+                else:
+                    halt("Stopped: repeated bot checks, skipping remaining pages", blocked=True)
+            if bypass:
+                consecutive_challenges = 0
             return blocked
         reached_site = True
         remember_crawled_url(url)
@@ -943,7 +1015,10 @@ def harvest_source(
                 emit({"type": "error", "stage": "page", "message": message})
 
     if start_block and not listings:
-        halt(f"Stopped: start page is blocked, skipping crawl of {start}", blocked=True)
+        if bypass:
+            soft_warn(f"Bypass: start page is blocked, using sitemap discovery for {start}")
+        else:
+            halt(f"Stopped: start page is blocked, skipping crawl of {start}", blocked=True)
 
     mapped_urls: list[str] = []
     if stopped():
@@ -1025,6 +1100,28 @@ def harvest_source(
         except Exception as exc:
             errors.append(f"map: {exc}")
             emit({"type": "error", "stage": "map", "message": str(exc)})
+
+    if bypass and not stopped():
+        try:
+            sitemap_hits = run_interruptible(
+                lambda: sitemap_urls(start, limit=max(map_budget, 100)), stopped
+            )
+        except CrawlStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            soft_warn(f"Bypass: sitemap lookup failed: {exc}")
+            sitemap_hits = []
+        if sitemap_hits:
+            known = {crawled_key(item) for item in mapped_urls}
+            fresh = [href for href in sitemap_hits if crawled_key(href) not in known]
+            mapped_urls.extend(fresh)
+            emit(
+                {
+                    "type": "log",
+                    "level": "ok",
+                    "message": f"Sitemap discovery added {len(fresh)} URLs in bypass mode",
+                }
+            )
 
     if source.get("collect_pages"):
         publish_listings(
@@ -1113,7 +1210,7 @@ def harvest_source(
                     consecutive_scrape_failures += 1
                     errors.append(f"crawl: {message}")
                     emit({"type": "error", "stage": "crawl", "message": message})
-                    if consecutive_scrape_failures >= CONSECUTIVE_SCRAPE_FAIL_LIMIT:
+                    if consecutive_scrape_failures >= fail_limit:
                         halt(
                             f"Stopped: repeated scrape failures after {len(seen_pages)}/{page_budget} pages"
                         )
@@ -1252,7 +1349,10 @@ def cmd_listings(args: argparse.Namespace) -> int:
             timeout_ms,
             crawl_limit,
             map_limit,
-            options={"scope": str(source.get("scope") or "listings")},
+            options={
+                "scope": str(source.get("scope") or "listings"),
+                "bypass": bool(getattr(args, "bypass", False)),
+            },
         )
         stored = {key: value for key, value in result.items() if not key.startswith("_")}
         write_json(run_dir / f"{source_id}.listings.json", stored)
@@ -1295,4 +1395,9 @@ def add_listings_parser(sub: argparse._SubParsersAction) -> None:
     )
     parser.add_argument("--crawl-limit", type=int, default=None)
     parser.add_argument("--map-limit", type=int, default=None)
+    parser.add_argument(
+        "--bypass",
+        action="store_true",
+        help="Bypass mode: ignore robots.txt, bot checks, and warnings",
+    )
     parser.set_defaults(func=cmd_listings)

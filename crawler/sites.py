@@ -159,6 +159,7 @@ def normalize_site(payload: dict[str, Any], *, existing_ids: set[str], site_id: 
         "crawl_limit": crawl_limit,
         "group": normalize_group_id(payload.get("group")),
         "display_photo": True if payload.get("display_photo") is None else bool(payload.get("display_photo")),
+        "bypass": bool(payload.get("bypass")),
     }
 
 
