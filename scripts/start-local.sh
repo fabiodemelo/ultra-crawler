@@ -13,6 +13,11 @@ fi
 
 mkdir -p "$ROOT/data"
 
+if curl -sf -m 2 http://127.0.0.1:3002/health >/dev/null; then
+  echo "firecrawl-local already running on http://127.0.0.1:3002"
+  exit 0
+fi
+
 if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   echo "firecrawl-local already running (pid $(cat "$PID_FILE"))"
   exit 0

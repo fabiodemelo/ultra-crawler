@@ -3,12 +3,161 @@
 from __future__ import annotations
 
 import re
+from html import unescape
+from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\((https?://[^)\s]+)\)")
+OG_IMAGE = re.compile(
+    r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+TITLE_TAG = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+OG_TITLE = re.compile(
+    r'<meta[^>]+(?:property|name)=["\'](?:og:title|twitter:title)["\'][^>]+content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+OG_TITLE_REV = re.compile(
+    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:title|twitter:title)["\']',
+    re.IGNORECASE,
+)
+SKIP_IMAGE_BITS = (".svg", "favicon", "sprite", "logo", "icon", "pixel", "1x1")
 CASE_NUMBER = re.compile(r"Case #:\s*(\d{3}-\d{6})")
-SKIP_TITLES = {"here", "click here", "read more", "learn more", "more", "view", "link"}
+SKIP_TITLES = {
+    "here",
+    "click here",
+    "read more",
+    "learn more",
+    "more",
+    "view",
+    "link",
+    "details",
+    "see more",
+    "see details",
+    "view details",
+    "view listing",
+    "open",
+    "continue",
+    "next",
+    "previous",
+    "back",
+    "home",
+    "explore",
+    "explore service",
+    "get started",
+    "book a demo",
+    "book a free audit",
+}
+WEAK_TITLE_PREFIXES = (
+    "learn more",
+    "read more",
+    "see more",
+    "see details",
+    "view details",
+    "click here",
+    "get started",
+    "get ",
+    "explore ",
+    "book a",
+    "book your",
+    "visit ",
+    "browse ",
+)
+CTA_PREFIX = re.compile(
+    r"^(?:get|explore|visit|see|view|open|browse|shop|buy)\s+",
+    re.IGNORECASE,
+)
+CTA_SUFFIX = re.compile(r"\s+(?:free|now|today|service|more)$", re.IGNORECASE)
+STANDARD_LISTING_FIELDS = (
+    "title",
+    "description",
+    "price",
+    "location",
+    "beds",
+    "baths",
+    "sqft",
+    "status",
+    "date",
+    "case_number",
+    "image",
+    "name",
+    "email",
+    "phone",
+    "form",
+)
+PRICE_RE = re.compile(
+    r"(?:from\s+)?(?:USD\s*)?(?:\$|£|€)\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?(?:\s*/\s*(?:mo|month|yr|year|wk|week))?"
+    r"|\d{1,3}(?:,\d{3})*(?:\.\d{2})?\s*(?:USD|/mo|/month)",
+    re.IGNORECASE,
+)
+BEDS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:bd|beds?|br|bedrooms?)\b", re.IGNORECASE)
+BATHS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:ba|baths?|bathrooms?)\b", re.IGNORECASE)
+SQFT_RE = re.compile(r"([\d,]+)\s*(?:sq\.?\s*ft|sqft|square feet)\b", re.IGNORECASE)
+LOCATION_RE = re.compile(r"\b([A-Z][a-zA-Z .'-]{1,40},\s*[A-Z]{2})(?:\s+\d{5})?\b")
+DATE_RE = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\s+\d{1,2},?\s+\d{4}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b"
+)
+LABEL_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9 /#&'-]{1,28}):\s+(.{1,120})$")
+HEADING_LINE = re.compile(r"^#{1,4}\s+(.+)$")
+LABEL_ALIASES = {
+    "price": "price",
+    "list price": "price",
+    "asking": "price",
+    "rent": "price",
+    "location": "location",
+    "address": "location",
+    "city": "location",
+    "beds": "beds",
+    "bedrooms": "beds",
+    "baths": "baths",
+    "bathrooms": "baths",
+    "sqft": "sqft",
+    "sq ft": "sqft",
+    "square feet": "sqft",
+    "status": "status",
+    "date": "date",
+    "posted": "date",
+    "case": "case_number",
+    "case number": "case_number",
+    "case #": "case_number",
+}
+EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s])\d{3}[-.\s]\d{4}(?!\d)"
+)
+VIDEO_HOST_BITS = (
+    "youtube.com/",
+    "youtu.be/",
+    "vimeo.com/",
+    "dailymotion.com/",
+    "wistia.com/",
+    "loom.com/",
+)
+VIDEO_FILE_BITS = (".mp4", ".webm", ".mov", ".m4v")
+LINKEDIN_RE = re.compile(
+    r"https?://(?:[\w.-]+\.)?linkedin\.com/(?:in|company|pub|school)/[^\s)\"'>]+",
+    re.IGNORECASE,
+)
+SKIP_EMAIL_BITS = (
+    "example.com",
+    "sentry.io",
+    "wixpress.com",
+    "cloudflare.com",
+    "schema.org",
+    ".png",
+    ".jpg",
+    ".gif",
+    ".webp",
+    ".svg",
+)
+MAILTO_HREF = re.compile(r"mailto:([^\"'\s>?]+)", re.IGNORECASE)
+TEL_HREF = re.compile(r"tel:([^\"'\s>]+)", re.IGNORECASE)
+SCRIPT_STYLE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+FAKE_PHONE_DIGITS = {"0000000000", "1111111111", "1234567890", "5555555555"}
 
 
 def flatten_links(raw: Any) -> list[str]:
@@ -43,15 +192,17 @@ def matches_any(url: str, patterns: list[str]) -> bool:
 def extract_listings(
     *,
     markdown: str = "",
+    html: str = "",
     links: Any = None,
     patterns: list[str] | None = None,
     base_url: str = "",
 ) -> list[dict[str, str]]:
-    """Collect listing-like URLs from markdown anchors and raw link lists."""
+    """Collect listing-like URLs from markdown anchors, HTML cards, and raw links."""
     found: dict[str, dict[str, str]] = {}
     rules = patterns or [r"/"]
+    site_wide = len(rules) == 1 and rules[0] in {r"/", "/"}
 
-    def add(url: str, title: str = "", source: str = "") -> None:
+    def add(url: str, title: str = "", source: str = "", force: bool = False) -> None:
         if not url:
             return
         if url.startswith("/") and base_url:
@@ -59,27 +210,73 @@ def extract_listings(
         if not url.startswith("http"):
             return
         url = normalize_url(url)
-        if not matches_any(url, rules):
+        path = urlparse(url).path.lower()
+        if (
+            "svg+xml" in url.lower()
+            or "/image/" in path
+            or path.endswith(
+                (
+                    ".jpg",
+                    ".jpeg",
+                    ".png",
+                    ".gif",
+                    ".webp",
+                    ".svg",
+                    ".ico",
+                    ".css",
+                    ".js",
+                    ".mjs",
+                    ".woff",
+                    ".woff2",
+                    ".mp4",
+                    ".webm",
+                    ".zip",
+                    ".dmg",
+                    ".pkg",
+                    ".exe",
+                    ".msi",
+                    ".apk",
+                )
+            )
+        ):
+            return
+        if not force and not matches_any(url, rules):
             return
         current = found.get(url)
-        clean_title = re.sub(r"\s+", " ", title).strip()
-        if clean_title.lower() in SKIP_TITLES or clean_title.lower() in {"log in", "login"}:
-            clean_title = ""
+        clean_title = useful_title(title)
         if current is None:
             found[url] = {"url": url, "title": clean_title, "source": source}
             return
-        if clean_title and (
-            not current["title"] or current["title"].lower() in SKIP_TITLES
-        ):
+        if better_title(current.get("title") or "", clean_title, url):
             current["title"] = clean_title
 
     for title, href in MARKDOWN_LINK.findall(markdown or ""):
         add(href, title, "markdown")
+    for card in extract_html_cards(html, base_url):
+        add(
+            card["url"],
+            card.get("title") or "",
+            "html",
+            force=site_wide and bool(useful_title(card.get("title") or "")),
+        )
+        current = found.get(normalize_url(card["url"]))
+        if current is not None:
+            merge_listing_fields(current, card)
+    for card in extract_markdown_cards(markdown or "", base_url):
+        add(card["url"], card.get("title") or "", "card", force=site_wide)
+        current = found.get(normalize_url(card["url"]))
+        if current is not None:
+            merge_listing_fields(current, card)
     for href in flatten_links(links):
         add(href, "", "links")
     for item in extract_case_listings(markdown or "", base_url):
         add(item["url"], item.get("title") or "", "case")
-    return list(found.values())
+        current = found.get(normalize_url(item["url"]))
+        if current is not None:
+            merge_listing_fields(current, item)
+    listings = list(found.values())
+    enrich_listings(listings, markdown=markdown, html=html, page_url=base_url)
+    return align_listing_fields(listings)
 
 
 def extract_case_listings(markdown: str, base_url: str = "") -> list[dict[str, str]]:
@@ -105,14 +302,247 @@ def extract_case_listings(markdown: str, base_url: str = "") -> list[dict[str, s
                 if re.search(r"\d", clean) and "," not in clean:
                     title = clean
                     break
-        found.append(
+        nearby = "\n".join(lines[max(0, index - 8) : index + 8])
+        record = {
+            "url": f"https://www.hudhomestore.gov/propertydetails?caseNumber={case}",
+            "title": title,
+            "source": "case",
+            "case_number": case,
+        }
+        record.update(fields_from_text(nearby))
+        found.append(record)
+    return found
+
+
+def _usable_image(url: str) -> bool:
+    cleaned = url.strip()
+    if not cleaned.startswith("http"):
+        return False
+    lowered = cleaned.lower()
+    return not any(bit in lowered for bit in SKIP_IMAGE_BITS)
+
+
+def extract_listing_image(
+    *,
+    markdown: str = "",
+    html: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> str:
+    """Pick a public photo URL from scrape metadata, HTML, or markdown."""
+    meta = metadata or {}
+    for key in ("og_image", "ogImage", "image", "twitter_image"):
+        value = meta.get(key)
+        if isinstance(value, str) and _usable_image(value):
+            return value.strip()
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str) and _usable_image(item):
+                    return item.strip()
+    html_match = OG_IMAGE.search(html or "")
+    if html_match and _usable_image(html_match.group(1)):
+        return html_match.group(1).strip()
+    for href in MARKDOWN_IMAGE.findall(markdown or ""):
+        if _usable_image(href):
+            return href
+    return ""
+
+
+def _query_tokens(intent: str) -> list[str]:
+    return [token for token in re.split(r"[^a-z0-9]+", intent.lower()) if len(token) > 1]
+
+
+def _matches_intent(text: str, intent: str) -> bool:
+    tokens = _query_tokens(intent)
+    if not tokens:
+        return True
+    haystack = text.lower()
+    return all(token in haystack for token in tokens)
+
+
+def extract_emails(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in EMAIL_RE.findall(text or ""):
+        email = match.strip(".,;:()[]<>").lower()
+        if email in seen or any(bit in email for bit in SKIP_EMAIL_BITS):
+            continue
+        seen.add(email)
+        found.append(email)
+    return found
+
+
+def extract_phones(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in PHONE_RE.findall(text or ""):
+        digits = re.sub(r"\D", "", match)
+        if len(digits) < 10 or digits in seen:
+            continue
+        if digits[-10:] in FAKE_PHONE_DIGITS or len(set(digits[-10:])) == 1:
+            continue
+        seen.add(digits)
+        found.append(re.sub(r"\s+", " ", match).strip())
+    return found
+
+
+def _visible_html(html: str) -> str:
+    cleaned = SCRIPT_STYLE.sub(" ", html or "")
+    return unescape(re.sub(r"<[^>]+>", " ", cleaned))
+
+
+def collect_page_contacts(
+    *,
+    title: str = "",
+    markdown: str = "",
+    html: str = "",
+) -> dict[str, list[str]]:
+    """Unique public emails and phone numbers from a page, not repeated footer hits."""
+    visible = _visible_html(html)
+    blob = f"{title}\n{markdown}\n{visible}"
+    emails = extract_emails(blob)
+    phones = extract_phones(blob)
+    seen_emails = set(emails)
+    seen_phones = {re.sub(r"\D", "", item) for item in phones}
+    for raw in MAILTO_HREF.findall(html or ""):
+        for email in extract_emails(raw.replace("%40", "@")):
+            if email not in seen_emails:
+                seen_emails.add(email)
+                emails.append(email)
+    for raw in TEL_HREF.findall(html or ""):
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) < 10 or digits in seen_phones or digits[-10:] in FAKE_PHONE_DIGITS:
+            continue
+        seen_phones.add(digits)
+        phones.append(raw.strip())
+    return {"emails": emails, "phones": phones}
+
+
+def extract_contact_name(markdown: str, title: str = "") -> str:
+    patterns = (
+        r"(?:contact(?: person)?|name|attn)\s*[:\-]\s*([A-Z][A-Za-z .'-]{2,60})",
+    )
+    for line in (markdown or "").splitlines():
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).strip()
+        for pattern in patterns:
+            match = re.search(pattern, clean, re.IGNORECASE)
+            if match:
+                return re.sub(r"\s+", " ", match.group(1)).strip()
+    return ""
+
+
+def extract_contact_form(url: str, markdown: str, html: str, links: Any = None) -> str:
+    path = urlparse(url).path.lower()
+    text = f"{markdown}\n{html}".lower()
+    if any(bit in path for bit in ("/contact", "/contact-us", "/contactus")):
+        return url
+    if "<form" in (html or "").lower() and any(bit in text for bit in ("contact", "message", "email")):
+        return url
+    for href in flatten_links(links) + [item[1] for item in MARKDOWN_LINK.findall(markdown or "")]:
+        lowered = href.lower()
+        if any(bit in lowered for bit in ("/contact", "contact-us", "contactus")):
+            return href
+    return ""
+
+
+def extract_contacts(
+    *,
+    url: str,
+    markdown: str = "",
+    html: str = "",
+    links: Any = None,
+    title: str = "",
+    intent: str = "",
+) -> list[dict[str, str]]:
+    """Collect public name, phone, email, and contact-form details from a page."""
+    blob = f"{title}\n{markdown}\n{html}"
+    emails = extract_emails(blob)
+    phones = extract_phones(blob)
+    name = extract_contact_name(markdown, title)
+    form = extract_contact_form(url, markdown, html, links)
+    if intent and not _matches_intent(f"{name} {title} {blob}", intent):
+        emails = [item for item in emails if intent.lower() in item]
+        phones = [item for item in phones if intent.lower() in item]
+        if not emails and not phones and intent.lower() not in (form or "").lower():
+            return []
+    records: list[dict[str, str]] = []
+    if emails or phones or form or name:
+        detail_bits = [bit for bit in (name, emails[0] if emails else "", phones[0] if phones else "", "contact form" if form else "") if bit]
+        records.append(
             {
-                "url": f"https://www.hudhomestore.gov/propertydetails?caseNumber={case}",
-                "title": title,
-                "source": "case",
+                "url": form or (f"mailto:{emails[0]}" if emails else url),
+                "title": name or (emails[0] if emails else title or "Contact"),
+                "name": name,
+                "email": ", ".join(emails),
+                "phone": ", ".join(phones),
+                "form": form,
+                "detail": " · ".join(detail_bits),
+                "source": "contact",
             }
         )
-    return found
+    return records
+
+
+def extract_videos(
+    *,
+    markdown: str = "",
+    links: Any = None,
+    base_url: str = "",
+    intent: str = "",
+) -> list[dict[str, str]]:
+    found: dict[str, dict[str, str]] = {}
+
+    def add(href: str, title: str = "") -> None:
+        if not href:
+            return
+        if href.startswith("/") and base_url:
+            href = urljoin(base_url, href)
+        if not href.startswith("http"):
+            return
+        lowered = href.lower()
+        if not any(bit in lowered for bit in VIDEO_HOST_BITS) and not any(lowered.split("?", 1)[0].endswith(bit) for bit in VIDEO_FILE_BITS):
+            return
+        clean = normalize_url(href)
+        label = title or clean
+        if intent and not _matches_intent(f"{label} {clean}", intent):
+            return
+        found[clean] = {"url": clean, "title": label, "source": "video"}
+
+    for title, href in MARKDOWN_LINK.findall(markdown or ""):
+        add(href, title)
+    for href in flatten_links(links):
+        add(href)
+    return list(found.values())
+
+
+def extract_linkedin(
+    *,
+    markdown: str = "",
+    html: str = "",
+    links: Any = None,
+    intent: str = "",
+) -> list[dict[str, str]]:
+    found: dict[str, dict[str, str]] = {}
+    blob = f"{markdown}\n{html}"
+
+    def add(href: str, title: str = "") -> None:
+        if not href:
+            return
+        match = LINKEDIN_RE.search(href)
+        if not match:
+            return
+        clean = normalize_url(match.group(0).rstrip(".,);"))
+        label = title or clean
+        if intent and not _matches_intent(f"{label} {clean} {blob}", intent):
+            return
+        found[clean] = {"url": clean, "title": label, "source": "linkedin"}
+
+    for title, href in MARKDOWN_LINK.findall(markdown or ""):
+        add(href, title)
+    for href in flatten_links(links):
+        add(href)
+    for href in LINKEDIN_RE.findall(blob):
+        add(href)
+    return list(found.values())
 
 
 def listing_id(url: str) -> str:
@@ -122,3 +552,552 @@ def listing_id(url: str) -> str:
         return query["caseNumber"][0]
     path = parsed.path.rstrip("/")
     return path.rsplit("/", 1)[-1] if path else url
+
+
+def useful_title(title: str) -> str:
+    text = unescape(re.sub(r"<[^>]+>", " ", title or ""))
+    text = re.sub(r"\s+", " ", text).strip(" \t-–—|:•")
+    text = re.sub(r"[→←↓↑»›]+", "", text).strip()
+    if not text or text.lower().startswith("http"):
+        return ""
+    if not re.match(r"[A-Za-z0-9]", text):
+        return ""
+    if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", text.lower()):
+        return ""
+    lowered = text.lower()
+    if lowered in SKIP_TITLES or lowered in {"log in", "login"}:
+        return ""
+    if lowered.startswith(("browse ", "learn more", "read more", "click here", "explore ")):
+        return ""
+    if any(lowered.startswith(prefix) for prefix in WEAK_TITLE_PREFIXES):
+        stripped = CTA_PREFIX.sub("", text)
+        stripped = CTA_SUFFIX.sub("", stripped).strip()
+        if (
+            stripped
+            and stripped.lower() not in SKIP_TITLES
+            and stripped.lower() not in {"service", "more", "started"}
+            and not any(stripped.lower().startswith(prefix) for prefix in WEAK_TITLE_PREFIXES)
+        ):
+            return stripped
+        return ""
+    return text
+
+
+def better_title(current: str, incoming: str, url: str = "") -> bool:
+    new = useful_title(incoming)
+    if not new:
+        return False
+    old = useful_title(current)
+    if not old:
+        return True
+    if old.lower() == new.lower():
+        return False
+    slug = humanize_slug(url) if url else ""
+    if slug and old.lower() == slug.lower():
+        return True
+    old_cta = useful_title(current).lower() != re.sub(r"\s+", " ", current).strip().lower() or any(
+        current.lower().strip().startswith(prefix) for prefix in WEAK_TITLE_PREFIXES
+    )
+    new_cta = any(incoming.lower().strip().startswith(prefix) for prefix in WEAK_TITLE_PREFIXES)
+    if old_cta and not new_cta:
+        return True
+    if new_cta and not old_cta:
+        return False
+    return len(new) > len(old)
+
+
+def humanize_slug(url: str) -> str:
+    slug = listing_id(url)
+    slug = re.sub(r"[-_]+", " ", slug)
+    slug = re.sub(r"\s+", " ", slug).strip()
+    if not slug or slug.lower().startswith("http"):
+        return ""
+    words = []
+    for word in slug.split(" "):
+        if word.lower() in {"ai", "sdr", "rag", "pdf", "ux", "api", "crm", "seo", "usa", "uk"}:
+            words.append(word.upper())
+        else:
+            words.append(word[:1].upper() + word[1:])
+    return " ".join(words)
+
+
+def normalize_title_text(title: str) -> str:
+    text = unescape(re.sub(r"<[^>]+>", " ", title or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def is_cta_title(title: str) -> bool:
+    text = normalize_title_text(title)
+    if not text:
+        return False
+    return not bool(useful_title(text))
+
+
+def document_title(
+    *,
+    html: str = "",
+    metadata: dict[str, Any] | None = None,
+    fallback: str = "",
+) -> str:
+    """Prefer the HTML <title> tag, then metadata / og:title. Keep the full string."""
+    meta = metadata or {}
+    html_title = ""
+    match = TITLE_TAG.search(html or "")
+    if match:
+        html_title = normalize_title_text(match.group(1))
+    og = ""
+    og_match = OG_TITLE.search(html or "") or OG_TITLE_REV.search(html or "")
+    if og_match:
+        og = normalize_title_text(og_match.group(1))
+    candidates = (
+        html_title,
+        normalize_title_text(str(meta.get("title") or "")),
+        normalize_title_text(str(meta.get("ogTitle") or meta.get("og_title") or "")),
+        og,
+        normalize_title_text(fallback),
+    )
+    for text in candidates:
+        if not text or text.lower().startswith("http"):
+            continue
+        if is_cta_title(text):
+            continue
+        return text
+    return ""
+
+
+def clean_page_title(title: str) -> str:
+    return document_title(fallback=title)
+
+
+def _plain(value: str) -> str:
+    text = unescape(re.sub(r"<[^>]+>", " ", value or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def fields_from_text(text: str) -> dict[str, str]:
+    blob = text or ""
+    fields: dict[str, str] = {}
+    price = PRICE_RE.search(blob)
+    if price:
+        fields["price"] = re.sub(r"\s+", " ", price.group(0)).strip()
+    beds = BEDS_RE.search(blob)
+    if beds:
+        fields["beds"] = beds.group(1)
+    baths = BATHS_RE.search(blob)
+    if baths:
+        fields["baths"] = baths.group(1)
+    sqft = SQFT_RE.search(blob)
+    if sqft:
+        fields["sqft"] = sqft.group(1)
+    location = LOCATION_RE.search(blob)
+    if location:
+        fields["location"] = location.group(1).strip()
+    date = DATE_RE.search(blob)
+    if date:
+        fields["date"] = date.group(0)
+    case = CASE_NUMBER.search(blob)
+    if case:
+        fields["case_number"] = case.group(1)
+    for line in blob.splitlines():
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).strip()
+        match = LABEL_LINE.match(clean)
+        if not match:
+            continue
+        label = re.sub(r"\s+", " ", match.group(1)).strip().lower()
+        value = match.group(2).strip()
+        key = LABEL_ALIASES.get(label)
+        if key and value and key not in fields:
+            fields[key] = value
+    return fields
+
+
+def merge_listing_fields(target: dict[str, str], incoming: dict[str, str]) -> None:
+    incoming_title = normalize_title_text(incoming.get("title") or "")
+    page_title = incoming.get("title_kind") == "page" and incoming_title and not is_cta_title(incoming_title)
+    if page_title:
+        target["title"] = incoming_title
+        target["title_kind"] = "page"
+    elif target.get("title_kind") != "page" and better_title(
+        target.get("title") or "", incoming_title, target.get("url") or ""
+    ):
+        target["title"] = useful_title(incoming_title) or incoming_title
+    for key, value in incoming.items():
+        if key in {"url", "source", "title", "title_kind"}:
+            continue
+        text = str(value or "").strip()
+        current = str(target.get(key) or "").strip()
+        if key == "description" and text:
+            weak = (
+                not current
+                or current.lower() in SKIP_TITLES
+                or current.lower() == str(target.get("title") or "").lower()
+                or current.lower().startswith(("get ", "explore ", "learn more", "visit "))
+            )
+            incoming_weak = text.lower() in SKIP_TITLES or text.lower().startswith(
+                ("get ", "explore ", "learn more", "visit ")
+            )
+            if weak and not incoming_weak:
+                target[key] = text
+            continue
+        if text and not current:
+            target[key] = text
+
+
+class _AnchorCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.cards: list[dict[str, str]] = []
+        self._skip = 0
+        self._card: dict[str, Any] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self._skip += 1
+            return
+        if self._skip:
+            return
+        attr = {key: value or "" for key, value in attrs}
+        if tag == "a" and attr.get("href"):
+            self._card = {
+                "href": attr["href"],
+                "text": [],
+                "heading": [],
+                "paras": [],
+                "img": "",
+                "in_heading": False,
+                "in_p": False,
+            }
+        if self._card is None:
+            return
+        if tag == "img" and attr.get("src") and not self._card["img"]:
+            self._card["img"] = attr["src"]
+        if tag in {"h1", "h2", "h3", "h4", "strong"}:
+            self._card["in_heading"] = True
+        if tag == "p":
+            self._card["in_p"] = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self._skip:
+            self._skip -= 1
+            return
+        if self._card is None:
+            return
+        if tag in {"h1", "h2", "h3", "h4", "strong"}:
+            self._card["in_heading"] = False
+        if tag == "p":
+            self._card["in_p"] = False
+        if tag == "a":
+            self.cards.append(self._card)
+            self._card = None
+
+    def handle_data(self, data: str) -> None:
+        if self._skip or self._card is None:
+            return
+        self._card["text"].append(data)
+        if self._card.get("in_heading"):
+            self._card["heading"].append(data)
+        if self._card.get("in_p"):
+            self._card["paras"].append(data)
+
+
+def extract_markdown_cards(markdown: str, base_url: str = "") -> list[dict[str, str]]:
+    if not markdown:
+        return []
+    lines = markdown.splitlines()
+    found: list[dict[str, str]] = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        match = HEADING_LINE.match(stripped)
+        if not match or stripped.startswith("# "):
+            continue
+        title = useful_title(match.group(1))
+        if not title:
+            continue
+        window = lines[index + 1 : index + 9]
+        blob = "\n".join(window)
+        href = ""
+        for _text, link in MARKDOWN_LINK.findall(blob):
+            candidate = link
+            if candidate.startswith("/") and base_url:
+                candidate = urljoin(base_url, candidate)
+            if candidate.startswith("http"):
+                href = candidate
+                break
+        if not href:
+            continue
+        description = ""
+        for item in window:
+            clean = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", item)
+            clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", clean).strip()
+            if len(clean) < 24 or clean.lower() in SKIP_TITLES:
+                continue
+            description = clean[:240]
+            break
+        record = {
+            "url": normalize_url(href),
+            "title": title,
+            "description": description,
+            "source": "card",
+        }
+        record.update(fields_from_text(f"{title}\n{blob}"))
+        found.append(record)
+    return found
+
+
+def extract_html_cards(html: str, base_url: str = "") -> list[dict[str, str]]:
+    if not html:
+        return []
+    parser = _AnchorCollector()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:
+        return []
+    page = normalize_url(base_url) if base_url else ""
+    found: list[dict[str, str]] = []
+    for card in parser.cards:
+        href = str(card.get("href") or "").strip()
+        if href.startswith("/") and base_url:
+            href = urljoin(base_url, href)
+        if not href.startswith("http"):
+            continue
+        url = normalize_url(href)
+        if page and url == page:
+            continue
+        heading = useful_title(" ".join(card.get("heading") or []))
+        link_text = useful_title(" ".join(card.get("text") or []))
+        paras = [_plain(item) for item in (card.get("paras") or []) if _plain(item)]
+        description = next((item for item in paras if item.lower() not in SKIP_TITLES), "")
+        if not description:
+            leftover = _plain(" ".join(card.get("text") or []))
+            if heading and leftover.lower().startswith(heading.lower()):
+                leftover = leftover[len(heading) :].strip(" -–—|")
+            if leftover and useful_title(leftover) and leftover.lower() not in SKIP_TITLES and leftover != heading:
+                description = leftover[:240]
+        if description and (description.lower() in SKIP_TITLES or not useful_title(description) and description.lower().startswith(("get ", "explore ", "learn more"))):
+            description = ""
+        title = heading or link_text
+        record = {"url": url, "title": title, "description": description, "source": "html"}
+        image = str(card.get("img") or "")
+        if image.startswith("/") and base_url:
+            image = urljoin(base_url, image)
+        if image.startswith("http") and _usable_image(image):
+            record["image"] = image
+        record.update(fields_from_text(f"{title}\n{description}\n{_plain(' '.join(card.get('text') or []))}"))
+        found.append(record)
+    return found
+
+
+def markdown_context(markdown: str, url: str) -> dict[str, str]:
+    if not markdown or not url:
+        return {}
+    needle = normalize_url(url)
+    lines = markdown.splitlines()
+    hit = -1
+    for index, line in enumerate(lines):
+        if needle in line or needle.replace("https://", "http://") in line:
+            hit = index
+            break
+        path = urlparse(needle).path
+        if path and path != "/" and path in line:
+            hit = index
+            break
+    if hit < 0:
+        return {}
+    window = lines[max(0, hit - 10) : hit + 3]
+    heading = ""
+    description = ""
+    for line in reversed(window[: min(len(window), 11)]):
+        stripped = line.strip()
+        match = HEADING_LINE.match(stripped)
+        if not match or stripped.startswith("# "):
+            continue
+        if useful_title(match.group(1)):
+            heading = useful_title(match.group(1))
+            break
+    texts: list[str] = []
+    for line in window:
+        clean = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", line)
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", clean).strip()
+        if not clean or HEADING_LINE.match(line.strip()) or clean.lower() in SKIP_TITLES:
+            continue
+        if useful_title(clean) == "" and clean.lower().startswith("learn more"):
+            continue
+        if clean.startswith("#"):
+            continue
+        texts.append(clean)
+    if heading:
+        after = False
+        collected: list[str] = []
+        for line in window:
+            match = HEADING_LINE.match(line.strip())
+            if match and useful_title(match.group(1)) == heading:
+                after = True
+                continue
+            if after:
+                clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).strip()
+                if clean and not clean.lower().startswith("learn more") and not MARKDOWN_IMAGE.search(line):
+                    collected.append(clean)
+        if collected:
+            description = collected[0][:240]
+            if len(collected) > 1 and len(description) < 40:
+                description = f"{description} {collected[1]}"[:240]
+    elif texts:
+        description = texts[0][:240]
+    blob = "\n".join(window)
+    record = {"title": heading, "description": description}
+    record.update(fields_from_text(blob))
+    for href in MARKDOWN_IMAGE.findall(blob):
+        if _usable_image(href):
+            record["image"] = href
+            break
+    return record
+
+
+def first_paragraph(markdown: str) -> str:
+    for line in (markdown or "").splitlines():
+        clean = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", line)
+        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", clean).strip()
+        clean = re.sub(r"^#+\s*", "", clean).strip()
+        if len(clean) < 40:
+            continue
+        if clean.lower() in SKIP_TITLES:
+            continue
+        return clean[:240]
+    return ""
+
+
+def listing_from_page(
+    *,
+    url: str,
+    title: str = "",
+    markdown: str = "",
+    html: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    meta = metadata or {}
+    page_title = document_title(html=html, metadata=meta, fallback=title)
+    description = str(meta.get("description") or meta.get("og_description") or "").strip()
+    if not description or re.search(r"[a-z][A-Z]", description):
+        description = first_paragraph(markdown) or description
+    record = {
+        "url": url,
+        "title": page_title,
+        "description": description[:240],
+        "source": "page",
+        "title_kind": "page" if page_title else "",
+    }
+    image = extract_listing_image(markdown=markdown, html=html, metadata=meta)
+    if image:
+        record["image"] = image
+    record.update(fields_from_text(f"{page_title}\n{description}\n{(markdown or '')[:900]}"))
+    return record
+
+
+def html_context(html: str, url: str, base_url: str = "") -> dict[str, str]:
+    if not html or not url:
+        return {}
+    needle = normalize_url(url)
+    path = urlparse(needle).path
+    index = html.find(needle)
+    if index < 0 and needle.startswith("https://"):
+        index = html.find("http://" + needle[len("https://") :])
+    if index < 0 and path and path != "/":
+        index = html.find(path)
+    if index < 0:
+        return {}
+    before = html[max(0, index - 1800) : index]
+    after = html[index : index + 900]
+    close = after.lower().find("</a>")
+    inner = after[:close] if close != -1 else ""
+    heading = ""
+    description = ""
+    inner_headings = [_plain(item) for item in re.findall(r"<h[2-4]\b[^>]*>(.*?)</h[2-4]>", inner, re.I | re.S)]
+    inner_paras = [_plain(item) for item in re.findall(r"<p\b[^>]*>(.*?)</p>", inner, re.I | re.S)]
+    if inner_headings:
+        heading = next((useful_title(item) for item in inner_headings if useful_title(item)), "")
+        description = next((item[:240] for item in inner_paras if item and item != heading), "")
+    if not heading:
+        before_headings = [_plain(item) for item in re.findall(r"<h[2-4]\b[^>]*>(.*?)</h[2-4]>", before, re.I | re.S)]
+        heading = next((useful_title(item) for item in reversed(before_headings) if useful_title(item)), "")
+        before_paras = [_plain(item) for item in re.findall(r"<p\b[^>]*>(.*?)</p>", before, re.I | re.S)]
+        description = next(
+            (
+                item[:240]
+                for item in reversed(before_paras)
+                if item
+                and item.lower() not in SKIP_TITLES
+                and not item.lower().startswith(("get ", "explore ", "learn more"))
+                and item != heading
+            ),
+            "",
+        )
+    record = {"title": heading, "description": description}
+    record.update(fields_from_text(f"{heading}\n{description}"))
+    window = before[-800:] + after[:400]
+    image_match = re.search(r'<img\b[^>]+(?:src|data-src)=["\']([^"\']+)["\']', window, re.I)
+    if image_match:
+        image = image_match.group(1)
+        if image.startswith("/") and base_url:
+            image = urljoin(base_url, image)
+        if image.startswith("http") and _usable_image(image):
+            record["image"] = image
+    return record
+
+
+def enrich_listings(
+    listings: list[dict[str, str]],
+    *,
+    markdown: str = "",
+    html: str = "",
+    page_url: str = "",
+) -> None:
+    cards = {normalize_url(item["url"]): item for item in extract_html_cards(html, page_url)}
+    page = normalize_url(page_url) if page_url else ""
+    for item in listings:
+        url = normalize_url(item.get("url") or "")
+        if url in cards:
+            merge_listing_fields(item, cards[url])
+        html_fields = html_context(html, url, page_url)
+        if html_fields:
+            merge_listing_fields(item, html_fields)
+        context = markdown_context(markdown, url)
+        if context:
+            merge_listing_fields(item, context)
+        if item.get("description") and (
+            item["description"].lower() in SKIP_TITLES
+            or item["description"].lower() == str(item.get("title") or "").lower()
+            or item["description"].lower().startswith(("get ", "explore ", "learn more"))
+        ):
+            item["description"] = (context or {}).get("description") or (html_fields or {}).get("description") or ""
+        if page and url == page:
+            page_fields = listing_from_page(url=url, markdown=markdown, html=html)
+            merge_listing_fields(item, page_fields)
+        if item.get("title_kind") == "page" and item.get("title") and not is_cta_title(item["title"]):
+            item["title"] = normalize_title_text(item["title"])
+        elif not useful_title(item.get("title") or "") or is_cta_title(item.get("title") or ""):
+            item["title"] = humanize_slug(url)
+        else:
+            item["title"] = useful_title(item.get("title") or "") or humanize_slug(url)
+        if not item.get("description"):
+            item["description"] = ""
+
+
+def align_listing_fields(listings: list[dict[str, str]]) -> list[dict[str, str]]:
+    extra: list[str] = []
+    seen = set(STANDARD_LISTING_FIELDS) | {"url", "source", "id", "kind", "detail", "title_kind"}
+    for item in listings:
+        for key, value in item.items():
+            if key in seen or not str(value or "").strip():
+                continue
+            extra.append(key)
+            seen.add(key)
+    keys = list(STANDARD_LISTING_FIELDS) + extra
+    for item in listings:
+        if item.get("title_kind") == "page" and item.get("title") and not is_cta_title(item["title"]):
+            item["title"] = normalize_title_text(item["title"])
+        elif not useful_title(item.get("title") or "") or is_cta_title(item.get("title") or ""):
+            item["title"] = humanize_slug(item.get("url") or "")
+        for key in keys:
+            item.setdefault(key, "")
+    return listings

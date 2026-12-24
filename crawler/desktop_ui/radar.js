@@ -2,7 +2,6 @@
   const canvas = document.getElementById("radar");
   const hud = document.getElementById("hud");
   const meterSweep = document.getElementById("meterSweep");
-  const meterContacts = document.getElementById("meterContacts");
   const meterRpm = document.getElementById("meterRpm");
   if (!canvas) return;
 
@@ -42,7 +41,9 @@
 
   function colorFor(kind) {
     if (kind === "listing") return "#ff7a3d";
-    if (kind === "page") return "#f3f1eb";
+    if (kind === "page") {
+      return document.documentElement.dataset.theme === "light" ? "#2a2722" : "#f3f1eb";
+    }
     if (kind === "error") return "#ff5c5c";
     return "#5dcaa5";
   }
@@ -60,12 +61,14 @@
       color: colorFor(kind),
     });
     if (blips.length > 80) blips.shift();
-    meterContacts.textContent = String(blips.length);
   }
 
   function drawGrid(cx, cy, r) {
     ctx.save();
-    ctx.strokeStyle = "rgba(93, 202, 165, 0.18)";
+    ctx.strokeStyle =
+      document.documentElement.dataset.theme === "light"
+        ? "rgba(31, 77, 60, 0.32)"
+        : "rgba(93, 202, 165, 0.18)";
     ctx.lineWidth = 1;
     for (let i = 1; i <= 4; i += 1) {
       ctx.beginPath();
@@ -125,7 +128,7 @@
     const cy = size / 2;
     const r = size * 0.46;
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = "#0c1210";
+    ctx.fillStyle = document.documentElement.dataset.theme === "light" ? "#e7efe9" : "#0c1210";
     ctx.beginPath();
     ctx.arc(cx, cy, r + 6, 0, Math.PI * 2);
     ctx.fill();
@@ -143,7 +146,6 @@
   window.UltraRadar = {
     reset() {
       blips.length = 0;
-      meterContacts.textContent = "0";
     },
     setState(nextPhase, isRunning) {
       phase = nextPhase || "idle";

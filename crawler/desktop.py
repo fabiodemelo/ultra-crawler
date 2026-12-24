@@ -12,9 +12,24 @@ import uvicorn
 
 from crawler.app import UI_DIR, app
 
+ICON_PNG = UI_DIR / "icon.png"
+
+
+def _set_dock_icon() -> None:
+    if not ICON_PNG.exists():
+        return
+    try:
+        from AppKit import NSApplication, NSImage
+    except ImportError:
+        return
+    image = NSImage.alloc().initWithContentsOfFile_(str(ICON_PNG))
+    if image is not None:
+        NSApplication.sharedApplication().setApplicationIconImage_(image)
+
 
 def _free_port(host: str, preferred: int) -> int:
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind((host, preferred))
         probe.close()
@@ -22,6 +37,7 @@ def _free_port(host: str, preferred: int) -> int:
     except OSError:
         probe.close()
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((host, 0))
             return int(sock.getsockname()[1])
 
@@ -61,7 +77,7 @@ def _open_window(url: str) -> None:
         background_color="#090909",
         text_select=True,
     )
-    webview.start(debug=False)
+    webview.start(_set_dock_icon, debug=False)
 
 
 def run(host: str = "127.0.0.1", port: int = 8765, web: bool = False) -> int:

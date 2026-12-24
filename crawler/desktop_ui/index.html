@@ -1,10 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Ultra - Web Crawler</title>
-    <link rel="stylesheet" href="/ui/styles.css?v=footer2" />
+    <link rel="icon" href="/ui/favicon.ico" sizes="any" />
+    <link rel="icon" href="/ui/favicon.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/ui/icon.png" />
+    <link rel="stylesheet" href="/ui/styles.css?v=1.57" />
+    <script>
+      try {
+        const pref = localStorage.getItem("ultra-theme") || "system";
+        const light = pref === "light" || (pref === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+      } catch {}
+    </script>
   </head>
   <body>
     <div class="shell">
@@ -23,10 +33,71 @@
 
       <aside class="rail">
         <div class="rail-head">
-          <p class="rail-kicker">Sites</p>
-          <button type="button" class="rail-add" id="addSiteBtn">Add</button>
+          <p class="rail-kicker">Collect</p>
         </div>
-        <div class="source-list" id="sourceList"></div>
+        <div class="category-list" id="categoryList">
+          <button type="button" class="category active" data-scope="site" title="Entire site" aria-label="Entire site">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.25" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.8 12h16.4M12 3.8c2.4 2.3 3.6 5.1 3.6 8.2s-1.2 5.9-3.6 8.2c-2.4-2.3-3.6-5.1-3.6-8.2s1.2-5.9 3.6-8.2z" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="products" title="Products" aria-label="Products">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8.2 12 4.5l7.5 3.7v7.6L12 19.5 4.5 15.8V8.2z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 12.2 19.3 8.4M12 12.2 4.7 8.4M12 12.2V19.3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="listings" title="Listings" aria-label="Listings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h11M8 12h11M8 17h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="5" cy="7" r="1.1" fill="currentColor"/><circle cx="5" cy="12" r="1.1" fill="currentColor"/><circle cx="5" cy="17" r="1.1" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="videos" title="Videos" aria-label="Videos">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="6.2" width="12.4" height="11.6" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16.4 10.2 20.2 8v8l-3.8-2.2v-3.6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="contact" title="Contact" aria-label="Contact">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="6.2" width="16.4" height="11.6" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m5.2 8.1 6.8 5 6.8-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="linkedin" title="LinkedIn" aria-label="LinkedIn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.2" y="4.2" width="15.6" height="15.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.2 10.4v6.1M8.2 7.6v.2M11.4 16.5v-3.5c0-1.4.8-2.3 2.1-2.3 1.2 0 1.9.8 1.9 2.3v3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
+          <button type="button" class="category" data-scope="other" title="Other" aria-label="Other">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="17" cy="12" r="1.4" fill="currentColor"/></svg>
+          </button>
+        </div>
+        <label class="category-query hidden" id="categoryQueryField">
+          <span id="categoryQueryLabel">Name, title, or company</span>
+          <input id="categoryQuery" type="text" maxlength="200" placeholder="Jane Doe, buyer, GSA" />
+        </label>
+        <div class="my-sites-toolbar">
+          <p class="rail-kicker">My sites</p>
+          <div class="rail-actions" role="toolbar" aria-label="My sites actions">
+            <button type="button" class="rail-add" id="addSiteBtn" title="Add site">Add site</button>
+            <button type="button" class="rail-add" id="addGroupBtn" title="Add group">Add group</button>
+          </div>
+        </div>
+        <div class="group-tools hidden" id="groupTools">
+          <button type="button" class="rail-add" id="renameGroupBtn">Rename</button>
+          <button type="button" class="rail-add danger" id="deleteGroupBtn">Delete</button>
+        </div>
+        <form class="group-editor hidden" id="groupEditor">
+          <label class="sr-only" for="groupNameInput">Group name</label>
+          <input id="groupNameInput" type="text" maxlength="40" placeholder="Personal, Tax Deeds" autocomplete="off" />
+          <button type="submit" class="group-tool" id="groupSaveBtn">Save</button>
+          <button type="button" class="group-tool" id="groupCancelBtn">Cancel</button>
+        </form>
+        <div class="group-delete-confirm hidden" id="groupDeleteConfirm" role="alertdialog" aria-labelledby="groupDeleteNotice">
+          <p id="groupDeleteNotice">Delete this group? Sites move to Ungrouped.</p>
+          <div class="group-delete-actions">
+            <button type="button" class="group-tool" id="groupDeleteCancel">Keep group</button>
+            <button type="button" class="group-tool danger" id="groupDeleteYes">Delete</button>
+          </div>
+        </div>
+        <p class="group-error hidden" id="groupError" role="status" aria-live="polite"></p>
+        <div class="status-filters" id="statusFilters" role="tablist" aria-label="Site status">
+          <button type="button" class="status-filter active" data-status="all" role="tab" aria-selected="true">All</button>
+          <button type="button" class="status-filter" data-status="green" role="tab" aria-selected="false" title="Last scan got listings">
+            <span class="status-filter-dot listings" aria-hidden="true"></span>Green
+          </button>
+          <button type="button" class="status-filter" data-status="red" role="tab" aria-selected="false" title="Crawled, no listings">
+            <span class="status-filter-dot crawled" aria-hidden="true"></span>Red
+          </button>
+          <button type="button" class="status-filter" data-status="new" role="tab" aria-selected="false" title="Not crawled yet">New</button>
+        </div>
+        <div class="source-list" id="sourceList" role="list" aria-label="Site groups"></div>
         <div class="rail-foot">
           <div class="stats">
             <div><span>Pages</span><strong id="statPages">0</strong></div>
@@ -34,11 +105,17 @@
             <div><span>Mapped</span><strong id="statMapped">0</strong></div>
             <div><span>Errors</span><strong id="statErrors">0</strong></div>
           </div>
-          <p class="hint">Public pages only. No login, CAPTCHA, or paywall bypass.</p>
+          <p class="hint">Dynamic app: not every site can be crawled. You choose the site. Do not abuse speed. Public pages only.</p>
+          <div class="rail-settings">
+            <button type="button" class="settings-btn" id="settingsBtn" title="Settings" aria-label="Settings">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 13.1c.04-.36.06-.73.06-1.1s-.02-.74-.06-1.1l2.1-1.64a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.6-.22l-2.48 1a7.3 7.3 0 0 0-1.9-1.1L14.3 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.34 2.54a7.3 7.3 0 0 0-1.9 1.1l-2.48-1a.5.5 0 0 0-.6.22l-2 3.46a.5.5 0 0 0 .12.64L4.2 10.9c-.04.36-.06.73-.06 1.1s.02.74.06 1.1L2.1 14.74a.5.5 0 0 0-.12.64l2 3.46c.14.24.42.32.66.22l2.48-1a7.3 7.3 0 0 0 1.9 1.1l.34 2.54c.05.24.26.4.5.4h4c.24 0 .45-.16.5-.4l.34-2.54a7.3 7.3 0 0 0 1.9-1.1l2.48 1c.24.1.52.02.66-.22l2-3.46a.5.5 0 0 0-.12-.64z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
         </div>
       </aside>
 
       <main class="stage">
+        <div class="stage-body">
         <div class="stage-scroll">
         <section class="hud" id="hud" data-state="idle" aria-live="polite">
           <div class="radar-wrap">
@@ -65,33 +142,68 @@
                 <b id="meterSweep">0°</b>
               </div>
               <div>
-                <span>Contacts</span>
-                <b id="meterContacts">0</b>
-              </div>
-              <div>
                 <span>RPM</span>
                 <b id="meterRpm">0</b>
               </div>
+              <div>
+                <span>Time</span>
+                <b id="meterTime">0:00</b>
+              </div>
+              <div>
+                <span>Contacts</span>
+                <b id="meterContacts">0</b>
+              </div>
+            </div>
+          </div>
+          <div class="dashboard" id="dashboard" aria-label="Crawl dashboard">
+            <div class="dash-sites">
+              <span>Sites</span>
+              <strong id="dashSites">0</strong>
+            </div>
+            <div class="dash-pages">
+              <span>Pages</span>
+              <strong id="dashPages">0</strong>
+            </div>
+            <div class="dash-info">
+              <span>Info crawled</span>
+              <strong id="dashInfo">0</strong>
             </div>
           </div>
         </section>
 
-        <section class="dashboard" id="dashboard" aria-label="Crawl dashboard">
-          <div class="dash-sites">
-            <span>Sites</span>
-            <strong id="dashSites">0</strong>
-          </div>
-          <div class="dash-pages">
-            <span>Pages</span>
-            <strong id="dashPages">0</strong>
-          </div>
-          <div class="dash-info">
-            <span>Info crawled</span>
-            <strong id="dashInfo">0</strong>
-          </div>
-        </section>
-
         <section class="workspace" id="workspace">
+          <div class="workspace-log">
+            <section class="crawl-terminal" id="crawlTerminal" aria-label="Current crawl URLs">
+              <ol id="terminalLog" tabindex="0">
+                <li class="idle">Waiting for a crawl</li>
+              </ol>
+            </section>
+            <a class="block-report hidden" id="blockReport" href="https://www.demelos.com/" target="_blank" rel="noreferrer">Report site block</a>
+          </div>
+          <div class="save-site-prompt hidden" id="saveSitePrompt" role="dialog" aria-labelledby="saveSitePromptText">
+            <p id="saveSitePromptText">Would you like to save it on My sites?</p>
+            <div class="save-site-prompt-actions">
+              <button type="button" class="ghost" id="saveSitePromptNo">Not now</button>
+              <button type="button" class="setup-start" id="saveSitePromptYes">Save to My sites</button>
+            </div>
+          </div>
+
+          <div class="display-bar hidden" id="displayBar">
+            <label class="display-photo">
+              <input id="displayPhoto" type="checkbox" />
+              Display photo
+            </label>
+            <label>
+              Listings per row
+              <select id="listingsPerRow">
+                <option value="3">3</option>
+                <option value="4" selected>4</option>
+                <option value="5">5</option>
+                <option value="12">12</option>
+              </select>
+            </label>
+          </div>
+
           <div class="empty" id="emptyState">
             <p>Pick a source or enter a public URL. The radar lights up as soon as the engine starts.</p>
           </div>
@@ -105,19 +217,25 @@
               <ol class="log" id="eventLog"></ol>
             </section>
             <section class="mosaic-wrap">
-              <div class="mosaic-head">
+              <div class="mosaic-head" id="pagesHead">
                 <h2>Pages on this site</h2>
                 <span id="mosaicMeta">Waiting</span>
               </div>
               <div class="mosaic" id="mosaic"></div>
               <div class="listings-head">
-                <h2>Listings</h2>
+                <h2 id="listingsTitle">Listings</h2>
                 <span id="listingMeta">None yet</span>
               </div>
               <div class="listings" id="listings"></div>
+              <details class="other-links hidden" id="otherLinks">
+                <summary>Other pages <span id="otherLinksMeta"></span></summary>
+                <div class="other-links-list" id="otherLinksList"></div>
+              </details>
             </section>
           </div>
         </section>
+        </div>
+        <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true"></div>
         </div>
 
         <aside class="inspector hidden" id="inspector">
@@ -132,7 +250,7 @@
           <pre id="inspectBody"></pre>
         </aside>
 
-        <form class="setup site-editor hidden" id="siteEditor">
+        <form class="setup site-editor hidden" id="siteEditor" role="dialog" aria-modal="true" aria-labelledby="siteEditorTitle">
           <div class="setup-head">
             <div>
               <p class="setup-kicker" id="siteEditorKicker">New site</p>
@@ -141,17 +259,35 @@
             <button type="button" class="ghost" id="siteEditorClose">Cancel</button>
           </div>
           <div class="site-grid">
-            <label>
+            <label class="span-2">
               Name
               <input id="siteName" type="text" maxlength="80" required placeholder="County bid board" />
             </label>
+            <label class="span-2">
+              Tags
+              <div class="tag-picker" id="siteTagPicker">
+                <div class="tag-chips" id="siteTagChips"></div>
+                <input id="siteTagSearch" type="text" maxlength="40" placeholder="Search tags" autocomplete="off" />
+                <div class="tag-suggest hidden" id="siteTagSuggest" role="listbox"></div>
+              </div>
+              <small class="tag-hint">Search and add up to 3 tags.</small>
+            </label>
             <label>
-              Kind
-              <select id="siteKind">
-                <option value="rfp">RFP</option>
-                <option value="real-estate">Real estate</option>
-                <option value="auction">Auction</option>
-                <option value="custom">Custom</option>
+              Category
+              <select id="siteScope">
+                <option value="site" selected>Entire site</option>
+                <option value="products">Products</option>
+                <option value="listings">Listings</option>
+                <option value="videos">Videos</option>
+                <option value="contact">Contact</option>
+                <option value="linkedin">LinkedIn</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>
+              Group
+              <select id="siteGroup">
+                <option value="">None</option>
               </select>
             </label>
             <label class="span-2">
@@ -175,15 +311,6 @@
               <textarea id="siteExclude" rows="3" placeholder="/login"></textarea>
             </label>
             <label>
-              Default scope
-              <select id="siteScope">
-                <option value="site">Entire site</option>
-                <option value="products">Products</option>
-                <option value="listings" selected>Listings</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
-            <label>
               Pages per crawl
               <input id="siteLimit" type="number" min="1" max="40" value="8" />
             </label>
@@ -205,11 +332,90 @@
               <input id="siteIntent" type="text" maxlength="200" placeholder="looking for RFP listings" />
             </label>
           </div>
+          <p class="notice">Ultra is a dynamic app and may not reach every site. You are responsible for the sites you add. Do not abuse speed: a site or search engine can flag and block you. Better results come from consistency, not speed.</p>
           <p class="site-error hidden" id="siteError"></p>
           <div class="site-actions">
-            <button type="button" class="ghost hidden" id="siteDelete">Delete</button>
             <button type="submit" class="setup-start" id="siteSave">Save site</button>
           </div>
+          <div class="site-delete-zone hidden" id="siteDeleteZone">
+            <button type="button" class="site-delete" id="siteDelete">Delete site</button>
+            <div class="site-delete-confirm hidden" id="siteDeleteConfirm" role="alertdialog" aria-modal="true" aria-labelledby="siteDeleteNotice">
+              <p id="siteDeleteNotice">Delete this site? This cannot be undone.</p>
+              <div class="site-delete-confirm-actions">
+                <button type="button" class="ghost" id="siteDeleteCancel">Keep site</button>
+                <button type="button" class="site-delete-yes" id="siteDeleteYes">Delete</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <form class="setup site-editor settings-panel hidden" id="typeSettings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+          <div class="setup-head">
+            <div>
+              <p class="setup-kicker">Settings</p>
+              <h2 id="settingsTitle">Ultra</h2>
+            </div>
+            <button type="button" class="ghost" id="typeSettingsClose">Close</button>
+          </div>
+          <section class="settings-section">
+            <h3>Theme</h3>
+            <div class="theme-options" id="themeOptions">
+              <button type="button" class="theme-option" data-theme="dark" title="Dark">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.2 4.4A7.8 7.8 0 1 0 19.6 15 6.2 6.2 0 0 1 15.2 4.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                Dark
+              </button>
+              <button type="button" class="theme-option" data-theme="light" title="Light">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.6v2.1M12 18.3v2.1M4.9 7.1l1.8 1.1M17.3 15.8l1.8 1.1M4.9 16.9l1.8-1.1M17.3 8.2l1.8-1.1M3.6 12h2.1M18.3 12h2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                Light
+              </button>
+              <button type="button" class="theme-option" data-theme="system" title="System">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="5.2" width="16.4" height="11.2" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 19.2h7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                System
+              </button>
+            </div>
+          </section>
+          <section class="settings-section">
+            <h3>Display</h3>
+            <p class="notice">These controls apply to Listings and Products.</p>
+            <div class="display-bar settings-display">
+              <label class="display-photo">
+                <input id="settingsDisplayPhoto" type="checkbox" />
+                Display photo
+              </label>
+              <label>
+                Listings per row
+                <select id="settingsListingsPerRow">
+                  <option value="3">3</option>
+                  <option value="4" selected>4</option>
+                  <option value="5">5</option>
+                  <option value="12">12</option>
+                </select>
+              </label>
+            </div>
+          </section>
+          <section class="settings-section">
+            <h3>Crawl</h3>
+            <p class="notice">Skip later pages that Ultra already read. The start page is always read again.</p>
+            <div class="display-bar settings-display">
+              <label class="display-photo">
+                <input id="settingsSkipCrawled" type="checkbox" checked />
+                Skip pages already crawled
+              </label>
+            </div>
+          </section>
+          <section class="settings-section">
+            <h3>Types</h3>
+            <p class="notice">Types label a site in the list and in exports. They do not change how a crawl runs.</p>
+            <div class="type-list" id="typeList"></div>
+            <div class="type-add">
+              <label>
+                New type
+                <input id="typeName" type="text" maxlength="40" required placeholder="Grant" />
+              </label>
+              <button type="submit" class="setup-start" id="typeAdd">Add type</button>
+            </div>
+            <p class="site-error hidden" id="typeError" role="status" aria-live="polite"></p>
+          </section>
         </form>
 
         <form class="setup hidden" id="setupPanel">
@@ -220,13 +426,9 @@
             </div>
             <button type="button" class="ghost" id="setupClose">Cancel</button>
           </div>
-          <fieldset>
-            <legend>Looking for</legend>
-            <label><input type="radio" name="scope" value="site" /> Entire site</label>
-            <label><input type="radio" name="scope" value="products" /> Products</label>
-            <label><input type="radio" name="scope" value="listings" checked /> Listings</label>
-            <label><input type="radio" name="scope" value="other" /> Other</label>
-          </fieldset>
+          <p class="setup-scope" id="setupScopeLabel">Entire site</p>
+          <p class="notice" id="setupNotice">Ultra is a dynamic app. Technology changes daily, and we do not guarantee every site can be crawled. Pointing the crawler at a site is your responsibility. Do not abuse speed: the site or search engine can flag and block you. Better results come from consistency, not speed.</p>
+          <p class="notice search-notice hidden" id="searchNotice">This looks like a search. Suggested pace: 4 seconds between pages and 5 pages. You can change these. Better results come from consistency, not speed.</p>
           <label class="intent-field hidden" id="intentField">
             What should it look for?
             <input id="intentInput" type="text" maxlength="200" placeholder="looking for RFP listings" />
@@ -249,6 +451,21 @@
             <label>
               Pages per crawl
               <input id="setupLimitInput" type="number" min="1" max="40" value="8" />
+            </label>
+          </div>
+          <div class="setup-grid display-setup">
+            <label class="display-photo">
+              <input id="setupDisplayPhoto" type="checkbox" />
+              Display photo
+            </label>
+            <label>
+              Listings per row
+              <select id="setupListingsPerRow">
+                <option value="3">3</option>
+                <option value="4" selected>4</option>
+                <option value="5">5</option>
+                <option value="12">12</option>
+              </select>
             </label>
           </div>
           <button type="submit" class="setup-start" id="setupStart">Start crawl</button>
@@ -287,10 +504,10 @@
       <footer class="app-footer">
         <span class="footer-spacer" aria-hidden="true"></span>
         <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
-        <span class="footer-version">v0.1.0</span>
+        <span class="footer-version" id="footerVersion">v1.57</span>
       </footer>
     </div>
-    <script src="/ui/radar.js?v=radar2"></script>
-    <script src="/ui/app.js?v=sites1"></script>
+    <script src="/ui/radar.js?v=radar5"></script>
+    <script src="/ui/app.js?v=1.57"></script>
   </body>
 </html>

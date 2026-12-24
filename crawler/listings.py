@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -19,12 +22,58 @@ from crawler.cli import (
     _metadata,
     cmd_health,
 )
-from crawler.client import make_client
-from crawler.extract import extract_listings, flatten_links, listing_id
-from crawler.store import new_run_dir, write_json
+from crawler.client import make_client, restart_local_engine
+from crawler.types import fallback_kind
+from crawler.extract import (
+    align_listing_fields,
+    collect_page_contacts,
+    document_title,
+    extract_contacts,
+    extract_linkedin,
+    extract_listing_image,
+    extract_listings,
+    extract_videos,
+    flatten_links,
+    humanize_slug,
+    is_cta_title,
+    listing_from_page,
+    listing_id,
+    matches_any,
+    merge_listing_fields,
+    normalize_title_text,
+    normalize_url,
+    useful_title,
+)
+from crawler.store import crawled_key, load_crawled_urls, new_run_dir, remember_crawled_url, write_json
 
 EventFn = Callable[[dict[str, Any]], None]
 StopFn = Callable[[], bool]
+
+
+class CrawlStopped(Exception):
+    """Raised when the user stops a crawl during a blocking engine call."""
+
+
+def run_interruptible(fn: Callable[[], Any], should_stop: StopFn | None = None) -> Any:
+    if should_stop and should_stop():
+        raise CrawlStopped()
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            box["value"] = fn()
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        if should_stop and should_stop():
+            raise CrawlStopped()
+        thread.join(0.2)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 GENERIC_LISTING_PATTERNS = [
     r"/preview/",
@@ -53,6 +102,43 @@ PRODUCT_PATTERNS = [
     r"/gp/product/",
     r"/shop/",
 ]
+SERVICE_PATTERNS = [
+    r"/[^/?#]*service",
+    r"/[^/?#]*tool",
+    r"/[^/?#]*solution",
+    r"/[^/?#]*offering",
+    r"/[^/?#]*catalog",
+    r"/[^/?#]*item",
+    r"/[^/?#]*product",
+]
+ASSET_SUFFIXES = (
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".bmp",
+    ".css",
+    ".js",
+    ".mjs",
+    ".map",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".mp4",
+    ".webm",
+    ".mp3",
+    ".wav",
+    ".zip",
+    ".dmg",
+    ".pkg",
+    ".exe",
+    ".msi",
+    ".apk",
+)
 RFP_PATTERNS = [
     r"/opp/",
     r"/rfp/",
@@ -71,7 +157,68 @@ SKIP_PATH_BITS = (
     "/privacy",
     "/terms",
     "/cookie",
+    "/captcha",
+    "/challenge",
+    "/cdn-cgi/",
+    "/blocked",
+    "/bot-check",
+    "/security-check",
+    "/access-denied",
+    "/denied",
 )
+TRAP_QUERY_KEYS = {
+    "captcha",
+    "challenge",
+    "cf_chl",
+    "__cf_chl_tk",
+    "__cf_chl_rt_tk",
+    "spam",
+}
+CHALLENGE_MARKERS = (
+    "press & hold to confirm you are",
+    "access to this page has been denied",
+    "verify you are human",
+    "verify you are a human",
+    "are you a robot",
+    "unusual traffic",
+    "automated queries",
+    "pardon our interruption",
+    "checking your browser",
+    "checking if the site connection is secure",
+    "enable javascript and cookies to continue",
+    "attention required",
+    "ddos protection",
+    "bot check",
+    "spam detection",
+    "security check to continue",
+    "please complete the security check",
+    "complete the captcha",
+    "complete the recaptcha",
+    "complete the hcaptcha",
+    "why have i been blocked",
+    "request unsuccessful. incapsula",
+    "sucuri website firewall",
+)
+CHALLENGE_STATUS = {401, 403, 429, 503}
+LOOP_REPEAT_LIMIT = 2
+CONSECUTIVE_CHALLENGE_LIMIT = 2
+CONSECUTIVE_SCRAPE_FAIL_LIMIT = 2
+BLOCK_REPORT = "Report Site block to Ultra team so we can look into it."
+
+
+def looks_blocked(message: str) -> bool:
+    lowered = str(message or "").lower()
+    if re.search(r"(?:^|[^\d/])(401|403|429|503)(?:[^\d]|$)", lowered):
+        return True
+    return bool(
+        re.search(
+            r"bot[- ]check|captcha|cf-challenge|cloudflare|access denied|\bblocked\b|\bdenied\b|"
+            r"could not crawl|requires a login|login wall|"
+            r"(?:bot|browser|security|cloudflare).{0,24}challenge|"
+            r"challenge.{0,24}(?:page|check|wall)",
+            lowered,
+        )
+    )
 
 
 def _start_url(source: dict[str, Any]) -> str:
@@ -83,10 +230,16 @@ def _patterns(source: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
     return [str(item) for item in patterns]
 
 
+SCOPES = {"site", "products", "listings", "videos", "contact", "linkedin", "other"}
+ITEM_SCOPES = {"listings", "products", "videos", "contact", "linkedin"}
+
+
 def apply_scope(source: dict[str, Any], scope: str, intent: str = "") -> dict[str, Any]:
     """Adjust listing patterns for entire-site, products, listings, or a custom goal."""
     scoped = dict(source)
     text = intent.lower()
+    scoped["scope"] = scope if scope in SCOPES else "site"
+    scoped["intent"] = intent
     if scope == "site":
         scoped["listing_patterns"] = [r"/"]
         scoped["include_paths"] = None
@@ -96,6 +249,18 @@ def apply_scope(source: dict[str, Any], scope: str, intent: str = "") -> dict[st
         scoped["listing_patterns"] = list(PRODUCT_PATTERNS)
         scoped["include_paths"] = None
         return scoped
+    if scope == "listings":
+        patterns = [str(item) for item in (scoped.get("listing_patterns") or []) if str(item).strip()]
+        if not patterns:
+            patterns = list(GENERIC_LISTING_PATTERNS)
+        scoped["listing_patterns"] = patterns
+        scoped["collect_pages"] = False
+        return scoped
+    if scope in {"videos", "contact", "linkedin"}:
+        scoped["listing_patterns"] = [r"/"]
+        scoped["include_paths"] = None
+        scoped["visit_pages"] = True
+        return scoped
     if scope == "other":
         if any(word in text for word in ("rfp", "rfq", "bid", "tender", "solicitation", "rpf")):
             scoped["listing_patterns"] = list(RFP_PATTERNS)
@@ -103,37 +268,169 @@ def apply_scope(source: dict[str, Any], scope: str, intent: str = "") -> dict[st
             scoped["listing_patterns"] = list(PRODUCT_PATTERNS)
         elif not scoped.get("listing_patterns"):
             scoped["listing_patterns"] = list(GENERIC_LISTING_PATTERNS)
-        scoped["intent"] = intent
         return scoped
     return scoped
 
 
-def _keep_url(url: str, start: str) -> bool:
-    if _host(url) != _host(start):
-        return False
+def is_asset_url(url: str) -> bool:
+    lowered = str(url or "").lower()
     path = urlparse(url).path.lower()
-    return not any(bit in path for bit in SKIP_PATH_BITS)
+    if "svg+xml" in lowered or path.endswith("/image") or "/image/" in path:
+        return True
+    return path.endswith(ASSET_SUFFIXES)
+
+
+def _item_url(url: str, start: str, source: dict[str, Any], defaults: dict[str, Any]) -> bool:
+    scope = str(source.get("scope") or "site")
+    if not _keep_url(url, start, scope):
+        return False
+    if scope in {"listings", "products"}:
+        return matches_any(url, _patterns(source, defaults))
+    return True
+
+
+def _crawl_url(url: str, start: str, source: dict[str, Any], defaults: dict[str, Any]) -> bool:
+    scope = str(source.get("scope") or "site")
+    if scope in {"listings", "products"}:
+        return _item_url(url, start, source, defaults)
+    return _keep_url(url, start, scope)
+
+
+def _scrape_failed(message: str) -> bool:
+    lowered = str(message or "").lower()
+    return any(
+        bit in lowered
+        for bit in (
+            "timeout",
+            "timed out",
+            "502",
+            "receiver is gone",
+            "navigation failed",
+            "could not open a tab",
+        )
+    )
+
+
+def _engine_tab_dead(message: str) -> bool:
+    lowered = str(message or "").lower()
+    return "could not open a tab" in lowered or "receiver is gone" in lowered
+
+
+def _keep_url(url: str, start: str, scope: str = "site") -> bool:
+    if url.startswith("mailto:") or url.startswith("tel:"):
+        return scope == "contact"
+    if is_asset_url(url):
+        return False
+    host = _host(url)
+    if scope == "linkedin" and host.endswith("linkedin.com"):
+        return not is_trap_url(url)
+    if scope == "videos" and (
+        any(bit in host for bit in ("youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "loom.com"))
+        or host == _host(start)
+    ):
+        return not is_trap_url(url)
+    if host != _host(start):
+        return scope in {"listings", "products"} and not is_trap_url(url)
+    if is_trap_url(url):
+        return False
+    return True
+
+
+def is_trap_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = parsed.path.lower()
+    if any(bit in path for bit in SKIP_PATH_BITS):
+        return True
+    query = {key.lower() for key in parse_qs(parsed.query)}
+    return bool(query & TRAP_QUERY_KEYS)
+
+
+def challenge_reason(
+    url: str,
+    status: Any,
+    markdown: str,
+    title: str = "",
+    html: str = "",
+) -> str | None:
+    """Return a block reason when a public page is a bot wall or login trap."""
+    code = status if isinstance(status, int) else None
+    text = f"{title}\n{markdown}".lower()
+    html_text = html.lower()
+    if any(marker in text for marker in CHALLENGE_MARKERS):
+        return f"Bot check blocked {url}"
+    if "cf-challenge" in html_text or "cf-browser-verification" in html_text:
+        return f"Bot check blocked {url}"
+    if code in CHALLENGE_STATUS:
+        return f"HTTP {code} on {url}"
+    if "did you forget your password" in text or str(title).endswith("Login"):
+        return f"This page requires a login: {url}"
+    if is_trap_url(url) and any(bit in urlparse(url).path.lower() for bit in ("/login", "/signin")):
+        return f"This page requires a login: {url}"
+    return None
+
+
+def content_fingerprint(title: str, markdown: str) -> str:
+    compact = re.sub(r"\s+", " ", f"{title}\n{markdown}").strip().lower()[:800]
+    return hashlib.sha1(compact.encode("utf-8", "ignore")).hexdigest()
 
 
 def _collect_from_doc(
     doc: dict[str, Any], source: dict[str, Any], defaults: dict[str, Any], start: str
 ) -> list[dict[str, str]]:
+    scope = str(source.get("scope") or "site")
+    intent = str(source.get("intent") or "")
+    markdown = doc.get("markdown") or ""
+    html = str(doc.get("html") or "")
+    meta_title = ""
+    metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    if isinstance(metadata, dict):
+        meta_title = str(metadata.get("title") or "")
+    page_url = str(doc.get("url") or start)
+    if scope == "contact":
+        return extract_contacts(
+            url=page_url,
+            markdown=markdown,
+            html=html,
+            links=doc.get("links"),
+            title=meta_title,
+            intent=intent,
+        )
+    if scope == "videos":
+        return extract_videos(
+            markdown=markdown,
+            links=doc.get("links"),
+            base_url=start,
+            intent=intent,
+        )
+    if scope == "linkedin":
+        return extract_linkedin(
+            markdown=markdown,
+            html=html,
+            links=doc.get("links"),
+            intent=intent,
+        )
     return extract_listings(
-        markdown=doc.get("markdown") or "",
+        markdown=markdown,
+        html=html,
         links=doc.get("links"),
         patterns=_patterns(source, defaults),
-        base_url=start,
+        base_url=page_url or start,
     )
 
 
 def _merge(existing: dict[str, dict[str, str]], incoming: list[dict[str, str]]) -> None:
     for item in incoming:
-        current = existing.get(item["url"])
-        if current is None:
-            existing[item["url"]] = item
+        url = normalize_url(item.get("url") or "")
+        if not url:
             continue
-        if item.get("title") and not current.get("title"):
-            current["title"] = item["title"]
+        item["url"] = url
+        current = existing.get(url)
+        if current is None:
+            existing[url] = dict(item)
+            continue
+        merge_listing_fields(current, item)
+        if item.get("source") and not current.get("source"):
+            current["source"] = item["source"]
 
 
 def _host(url: str) -> str:
@@ -163,7 +460,7 @@ def resolve_source(url: str, config: dict[str, Any]) -> dict[str, Any]:
             return matched
     return {
         "id": "custom",
-        "kind": "custom",
+        "kind": fallback_kind(),
         "name": host or "custom",
         "url": url,
         "crawl_url": url,
@@ -206,15 +503,14 @@ def sam_public_listings(limit: int = 25) -> list[dict[str, str]]:
     return found
 
 
-def page_issue(url: str, status: Any, markdown: str, title: str = "") -> str | None:
+def page_issue(url: str, status: Any, markdown: str, title: str = "", html: str = "") -> str | None:
+    blocked = challenge_reason(url, status, markdown, title, html)
+    if blocked:
+        return blocked
     text = f"{title}\n{markdown}"
     code = status if isinstance(status, int) else None
-    if code in {401, 403, 404}:
+    if code == 404:
         return f"HTTP {code} on {url}"
-    if "Press & Hold to confirm you are" in text or "Access to this page has been denied" in text:
-        return "Bot check blocked this page"
-    if "Did you forget your password" in text or str(title).endswith("Login"):
-        return "This page requires a login"
     if "Please" in text and "log in" in text.lower() and "open bids" in text.lower():
         return "This agency hides open bids behind a login"
     if "Start Browsing Now" in text and "bidId=" not in text:
@@ -232,7 +528,11 @@ def page_issue(url: str, status: Any, markdown: str, title: str = "") -> str | N
 
 def _page_record(url: str, doc: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
     markdown = doc.get("markdown") or ""
-    title = meta.get("title") or ""
+    title = document_title(
+        html=str(doc.get("html") or ""),
+        metadata=meta,
+        fallback=str(meta.get("title") or ""),
+    )
     return {
         "url": url,
         "title": title,
@@ -245,13 +545,28 @@ def _page_record(url: str, doc: dict[str, Any], meta: dict[str, Any]) -> dict[st
 
 
 def _listing_record(item: dict[str, str], source: dict[str, Any]) -> dict[str, str]:
-    return {
+    record = {
         "id": listing_id(item["url"]),
         "title": item.get("title") or "",
         "url": item["url"],
         "source": str(source.get("id") or "custom"),
-        "kind": str(source.get("kind") or "custom"),
+        "kind": ",".join(source.get("kinds") or [source.get("kind") or fallback_kind()]),
     }
+    skip = {"id", "url", "source", "kind", "title_kind"}
+    for key, value in item.items():
+        if key in skip:
+            continue
+        text = str(value or "").strip()
+        if text or key in {"title", "description", "price"}:
+            record[key] = text
+    raw_title = normalize_title_text(record.get("title") or "")
+    if item.get("title_kind") == "page" and raw_title and not is_cta_title(raw_title):
+        record["title"] = raw_title
+    elif useful_title(raw_title):
+        record["title"] = useful_title(raw_title)
+    else:
+        record["title"] = humanize_slug(item.get("url") or "") or listing_id(item["url"])
+    return record
 
 
 def harvest_source(
@@ -266,8 +581,14 @@ def harvest_source(
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     opts = options or {}
-    source = apply_scope(source, str(opts.get("scope") or "listings"), str(opts.get("intent") or ""))
+    source = apply_scope(
+        source,
+        str(opts.get("scope") or source.get("scope") or "site"),
+        str(opts.get("intent") or source.get("intent") or ""),
+    )
     pause_seconds = max(0.0, float(opts.get("pause_seconds") or 0))
+    skip_crawled = bool(opts.get("skip_crawled"))
+    prior_crawled = load_crawled_urls() if skip_crawled else set()
     start = _start_url(source)
     listings: dict[str, dict[str, str]] = {}
     errors: list[str] = []
@@ -275,30 +596,125 @@ def harvest_source(
     page_docs: dict[str, dict[str, Any]] = {}
     seen_listings: set[str] = set()
     seen_pages: set[str] = set()
+    fingerprints: list[str] = []
+    found_emails: dict[str, str] = {}
+    found_phones: dict[str, str] = {}
+    consecutive_challenges = 0
+    consecutive_scrape_failures = 0
+    halt_reason = ""
+    run_blocked = False
+    report_sent = False
+    reached_site = False
 
     def stopped() -> bool:
-        return bool(should_stop and should_stop())
+        return bool(halt_reason) or bool(should_stop and should_stop())
+
+    def mark_site_unreachable() -> None:
+        nonlocal run_blocked, report_sent
+        if reached_site:
+            return
+        run_blocked = True
+        if report_sent:
+            return
+        report_sent = True
+        emit(
+            {
+                "type": "log",
+                "level": "warn",
+                "message": BLOCK_REPORT,
+                "blocked": True,
+                "site_unreachable": True,
+            }
+        )
+
+    def halt(reason: str, blocked: bool | None = None) -> None:
+        nonlocal halt_reason
+        if halt_reason:
+            return
+        halt_reason = reason
+        errors.append(reason)
+        is_blocked = looks_blocked(reason) if blocked is None else blocked
+        unreachable = is_blocked and not reached_site
+        emit(
+            {
+                "type": "error",
+                "stage": "guard",
+                "message": reason,
+                "blocked": is_blocked,
+                "site_unreachable": unreachable,
+            }
+        )
+        if unreachable:
+            mark_site_unreachable()
+        emit(
+            {
+                "type": "status",
+                "phase": "stopped",
+                "message": reason,
+                "blocked": is_blocked,
+                "site_unreachable": unreachable,
+            }
+        )
 
     def emit(event: dict[str, Any]) -> None:
         if on_event:
             on_event(event)
 
     def publish_listings(incoming: list[dict[str, str]]) -> None:
-        kept = [item for item in incoming if _keep_url(item["url"], start)]
+        kept = [item for item in incoming if _item_url(item["url"], start, source, defaults)]
+        align_listing_fields(kept)
         _merge(listings, kept)
         for item in kept:
             url = item["url"]
+            before = dict(listings[url])
+            merge_listing_fields(listings[url], item)
+            record = _listing_record(listings[url], source)
             if url in seen_listings:
-                if item.get("title") and not listings[url].get("title"):
-                    listings[url]["title"] = item["title"]
+                if record != _listing_record(before, source):
+                    emit({"type": "listing", "listing": record})
                 continue
             seen_listings.add(url)
-            record = _listing_record(listings[url], source)
             emit({"type": "listing", "listing": record})
 
-    def publish_page(url: str, doc: dict[str, Any], meta: dict[str, Any]) -> None:
+    def publish_contacts(title: str, markdown: str, html: str) -> None:
+        found = collect_page_contacts(title=title, markdown=markdown, html=html)
+        changed = False
+        for email in found["emails"]:
+            if email not in found_emails:
+                found_emails[email] = email
+                changed = True
+        for phone in found["phones"]:
+            digits = re.sub(r"\D", "", phone)
+            if digits and digits not in found_phones:
+                found_phones[digits] = phone
+                changed = True
+        if changed:
+            emit(
+                {
+                    "type": "contacts",
+                    "emails": list(found_emails.values()),
+                    "phones": list(found_phones.values()),
+                    "count": len(found_emails) + len(found_phones),
+                }
+            )
+
+    def publish_page(url: str, doc: dict[str, Any], meta: dict[str, Any]) -> str | None:
+        nonlocal consecutive_challenges, reached_site
+        url = normalize_url(url)
         record = _page_record(url, doc, meta)
         stored = {key: value for key, value in record.items() if key != "markdown"}
+        html = str(doc.get("html") or "")
+        contacts = collect_page_contacts(
+            title=str(stored.get("title") or ""),
+            markdown=record.get("markdown") or "",
+            html=html,
+        )
+        if contacts["emails"]:
+            stored["emails"] = contacts["emails"]
+            record["emails"] = contacts["emails"]
+        if contacts["phones"]:
+            stored["phones"] = contacts["phones"]
+            record["phones"] = contacts["phones"]
         page_docs[url] = record
         if url not in seen_pages:
             seen_pages.add(url)
@@ -309,28 +725,148 @@ def harvest_source(
             stored.get("status_code"),
             record.get("markdown") or "",
             str(stored.get("title") or ""),
+            html,
+        )
+        fingerprint = content_fingerprint(str(stored.get("title") or ""), record.get("markdown") or "")
+        fingerprints.append(fingerprint)
+        blocked = challenge_reason(
+            url,
+            stored.get("status_code"),
+            record.get("markdown") or "",
+            str(stored.get("title") or ""),
+            html,
         )
         if issue:
             if issue == "SAM.gov search results did not render":
                 emit({"type": "log", "level": "warn", "message": issue})
             else:
                 errors.append(issue)
-                emit({"type": "error", "stage": "page", "message": issue})
-        publish_listings(_collect_from_doc(doc, source, defaults, start))
+                page_blocked = bool(blocked) or looks_blocked(issue)
+                emit(
+                    {
+                        "type": "error",
+                        "stage": "page",
+                        "message": issue,
+                        "blocked": page_blocked,
+                        "site_unreachable": page_blocked and not reached_site,
+                    }
+                )
+                if page_blocked and not reached_site:
+                    mark_site_unreachable()
+        if blocked:
+            consecutive_challenges += 1
+            emit(
+                {
+                    "type": "log",
+                    "level": "warn",
+                    "message": f"Skipped blocked page {url}",
+                }
+            )
+            if fingerprints.count(fingerprint) >= LOOP_REPEAT_LIMIT:
+                halt(f"Stopped: bot-check loop on {url}", blocked=True)
+            elif consecutive_challenges >= CONSECUTIVE_CHALLENGE_LIMIT:
+                halt("Stopped: repeated bot checks, skipping remaining pages", blocked=True)
+            return blocked
+        reached_site = True
+        remember_crawled_url(url)
+        prior_crawled.add(crawled_key(url))
+        consecutive_challenges = 0
+        consecutive_scrape_failures = 0
+        publish_contacts(str(stored.get("title") or ""), record.get("markdown") or "", html)
+        if fingerprints.count(fingerprint) >= LOOP_REPEAT_LIMIT and len(record.get("markdown") or "") < 400:
+            halt(f"Stopped: repeated page loop on {url}")
+            return "loop"
+        image = extract_listing_image(
+            markdown=record.get("markdown") or "",
+            html=html,
+            metadata=meta,
+        )
+        match = next((item for item in listings.values() if normalize_url(item["url"]) == url), None)
+        page_fields = listing_from_page(
+            url=url,
+            title=str(stored.get("title") or ""),
+            markdown=record.get("markdown") or "",
+            html=html,
+            metadata=meta,
+        )
+        if image:
+            page_fields["image"] = image
+        scope_name = str(source.get("scope") or "site")
+        if match is not None:
+            before = dict(match)
+            merge_listing_fields(match, page_fields)
+            if _listing_record(match, source) != _listing_record(before, source):
+                emit({"type": "listing", "listing": _listing_record(match, source)})
+        elif scope_name in {"site", "other"} and _keep_url(url, start, scope_name):
+            publish_listings([page_fields])
+        elif scope_name in {"listings", "products"} and _item_url(url, start, source, defaults):
+            publish_listings([page_fields])
+        page_doc = dict(doc)
+        page_doc["url"] = url
+        publish_listings(_collect_from_doc(page_doc, source, defaults, start))
+        return None
+
+    engine_recycled = False
+
+    def recycle_engine() -> bool:
+        nonlocal client, engine_recycled
+        if engine_recycled or stopped():
+            return False
+        engine_recycled = True
+        emit(
+            {
+                "type": "log",
+                "level": "warn",
+                "message": "Engine browser tab died, restarting Firecrawl Local",
+            }
+        )
+        if not restart_local_engine():
+            emit(
+                {
+                    "type": "log",
+                    "level": "warn",
+                    "message": "Could not restart Firecrawl Local",
+                }
+            )
+            return False
+        client = make_client(timeout=max(120.0, timeout_ms / 1000 + 30))
+        emit({"type": "log", "level": "ok", "message": "Firecrawl Local restarted"})
+        return True
 
     def scrape_page(url: str) -> Any:
         try:
-            return client.scrape(url, **scrape_kwargs)
+            return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
+        except CrawlStopped:
+            raise
         except Exception as exc:
             message = str(exc)
-            if "502" not in message and "receiver is gone" not in message:
+            lowered = message.lower()
+            if any(bit in lowered for bit in ("403", "429", "captcha", "challenge", "blocked")):
+                raise
+            if _engine_tab_dead(message) and recycle_engine():
+                if stopped():
+                    raise CrawlStopped()
+                return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
+            if _engine_tab_dead(message) or "timeout" in lowered or "timed out" in lowered:
+                raise
+            if "502" not in message:
                 raise
             emit({"type": "log", "level": "warn", "message": "Engine tab died, retrying scrape"})
             time.sleep(1.5)
-            return client.scrape(url, **scrape_kwargs)
+            if stopped():
+                raise CrawlStopped()
+            return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
 
+    page_budget = max(0, int(crawl_limit or 0))
+    map_budget = page_budget if page_budget > 0 else max(1, int(map_limit or 1))
+    if skip_crawled:
+        map_budget = min(200, max(map_budget, int(map_limit or 0), page_budget * 4, 40))
+
+    scrape_formats = list(defaults.get("scrape_formats") or ["markdown", "links"])
+    if "html" not in scrape_formats:
+        scrape_formats.append("html")
     scrape_kwargs: dict[str, Any] = {
-        "formats": defaults.get("scrape_formats") or ["markdown", "links"],
+        "formats": scrape_formats,
         "timeout": timeout_ms,
     }
     wait_for = source.get("wait_for") or defaults.get("wait_for")
@@ -344,10 +880,12 @@ def harvest_source(
             "message": f"Reading {start}",
         }
     )
+    start_block = None
     try:
         doc = _doc_to_dict(scrape_page(start))
         meta = _metadata(doc)
-        publish_page(start, doc, meta)
+        start_block = publish_page(start, doc, meta)
+        consecutive_scrape_failures = 0
         emit(
             {
                 "type": "log",
@@ -358,11 +896,31 @@ def harvest_source(
                 ),
             }
         )
+    except CrawlStopped:
+        halt_reason = halt_reason or "Stopped"
     except Exception as exc:
-        errors.append(f"scrape: {exc}")
-        emit({"type": "error", "stage": "scrape", "message": str(exc)})
+        message = str(exc)
+        consecutive_scrape_failures += 1
+        errors.append(f"scrape: {message}")
+        scrape_blocked = looks_blocked(message)
+        emit(
+            {
+                "type": "error",
+                "stage": "scrape",
+                "message": message,
+                "blocked": scrape_blocked,
+                "site_unreachable": scrape_blocked and not reached_site,
+            }
+        )
+        if scrape_blocked:
+            start_block = message
+        if _engine_tab_dead(message) and not listings:
+            halt(
+                "Stopped: the crawl engine lost its browser tab after a restart attempt.",
+                blocked=False,
+            )
 
-    if "sam.gov" in _host(start) and not listings:
+    if "sam.gov" in _host(start) and not listings and str(source.get("scope") or "site") in {"listings", "other"}:
         try:
             recovered = sam_public_listings(limit=max(map_limit, 10))
             if recovered:
@@ -384,9 +942,20 @@ def harvest_source(
                 errors.append(message)
                 emit({"type": "error", "stage": "page", "message": message})
 
+    if start_block and not listings:
+        halt(f"Stopped: start page is blocked, skipping crawl of {start}", blocked=True)
+
     mapped_urls: list[str] = []
     if stopped():
-        emit({"type": "status", "phase": "stopped", "message": "Stopped after scrape"})
+        emit({"type": "status", "phase": "stopped", "message": halt_reason or "Stopped after scrape"})
+    elif page_budget > 0 and len(seen_pages) >= page_budget:
+        emit(
+            {
+                "type": "log",
+                "level": "ok",
+                "message": f"Page limit reached · {len(seen_pages)}/{page_budget} pages",
+            }
+        )
     else:
         emit(
             {
@@ -397,18 +966,33 @@ def harvest_source(
         )
         try:
             try:
-                mapped = client.map(url=start, limit=map_limit)
+                mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
+            except CrawlStopped:
+                raise
             except Exception as exc:
                 message = str(exc)
-                if "502" not in message and "receiver is gone" not in message:
+                lowered = message.lower()
+                if _engine_tab_dead(message) and recycle_engine():
+                    if stopped():
+                        raise CrawlStopped()
+                    mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
+                elif "timeout" in lowered or "timed out" in lowered:
                     raise
-                emit({"type": "log", "level": "warn", "message": "Engine tab died, retrying map"})
-                time.sleep(1.5)
-                mapped = client.map(url=start, limit=map_limit)
+                elif "502" not in message and "receiver is gone" not in message:
+                    raise
+                else:
+                    emit({"type": "log", "level": "warn", "message": "Engine tab died, retrying map"})
+                    time.sleep(1.5)
+                    if stopped():
+                        raise CrawlStopped()
+                    mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
             mapped_links = getattr(mapped, "links", None)
             if mapped_links is None and isinstance(mapped, dict):
                 mapped_links = mapped.get("links") or mapped.get("urls") or []
-            urls = flatten_links(mapped_links)
+            urls = flatten_links(mapped_links)[:map_budget]
+            scope_now = str(source.get("scope") or "site")
+            if scope_now in {"listings", "products"}:
+                urls = [href for href in urls if _item_url(href, start, source, defaults)]
             mapped_urls = urls
             emit(
                 {
@@ -419,13 +1003,25 @@ def harvest_source(
             )
             for href in urls:
                 emit({"type": "discovered", "url": href})
-            publish_listings(
-                extract_listings(
-                    links=mapped_links,
-                    patterns=_patterns(source, defaults),
-                    base_url=start,
+            if str(source.get("scope") or "site") in {"videos", "contact", "linkedin"}:
+                publish_listings(
+                    _collect_from_doc(
+                        {"links": mapped_links, "markdown": "", "html": "", "url": start},
+                        source,
+                        defaults,
+                        start,
+                    )
                 )
-            )
+            else:
+                publish_listings(
+                    extract_listings(
+                        links=mapped_links,
+                        patterns=_patterns(source, defaults),
+                        base_url=start,
+                    )
+                )
+        except CrawlStopped:
+            halt_reason = halt_reason or "Stopped"
         except Exception as exc:
             errors.append(f"map: {exc}")
             emit({"type": "error", "stage": "map", "message": str(exc)})
@@ -433,9 +1029,9 @@ def harvest_source(
     if source.get("collect_pages"):
         publish_listings(
             [
-                {"url": href, "title": href, "source": "map"}
+                {"url": href, "title": "", "source": "map"}
                 for href in mapped_urls
-                if _keep_url(href, start)
+                if _keep_url(href, start, str(source.get("scope") or "site"))
             ]
         )
 
@@ -455,55 +1051,137 @@ def harvest_source(
                 return
             time.sleep(min(0.2, deadline - time.time()))
 
-    if crawl_limit > 0 and not stopped():
+    remaining = max(0, page_budget - len(seen_pages)) if page_budget > 0 else 0
+    if remaining > 0 and not stopped():
         emit(
             {
                 "type": "status",
                 "phase": "crawl",
-                "message": f"Crawling up to {crawl_limit} pages",
+                "message": f"Crawling up to {page_budget} pages · {len(seen_pages)} already read",
             }
         )
         candidates: list[str] = []
-        seen_candidates: set[str] = {start.rstrip("/")}
+        seen_candidates: set[str] = {crawled_key(start)}
+        scope_name = str(source.get("scope") or "site")
         for href in list(listings) + mapped_urls:
             cleaned = href.split("#", 1)[0]
-            key = cleaned.rstrip("/")
-            if key in seen_candidates or not _keep_url(cleaned, start):
+            key = crawled_key(cleaned)
+            if key in seen_candidates or not _crawl_url(cleaned, start, source, defaults):
                 continue
             seen_candidates.add(key)
             candidates.append(cleaned)
+        if scope_name in {"listings", "products"} and not candidates:
+            emit(
+                {
+                    "type": "log",
+                    "level": "warn",
+                    "message": "No listing pages left to read within the page limit",
+                }
+            )
         crawled = 0
+        skipped = 0
         try:
-            for href in candidates[:crawl_limit]:
-                if stopped():
+            for href in candidates:
+                if stopped() or len(seen_pages) >= page_budget:
                     break
+                if skip_crawled and crawled_key(href) in prior_crawled and crawled_key(href) != crawled_key(start):
+                    skipped += 1
+                    emit(
+                        {
+                            "type": "log",
+                            "level": "ok",
+                            "message": f"Skipped already crawled {href}",
+                        }
+                    )
+                    continue
                 pause_between_pages()
-                if stopped():
+                if stopped() or len(seen_pages) >= page_budget:
                     break
-                emit({"type": "status", "phase": "crawl", "message": f"Reading {href}"})
-                doc = _doc_to_dict(scrape_page(href))
+                emit(
+                    {
+                        "type": "status",
+                        "phase": "crawl",
+                        "message": f"Reading {href} · {len(seen_pages) + 1}/{page_budget}",
+                    }
+                )
+                try:
+                    doc = _doc_to_dict(scrape_page(href))
+                except CrawlStopped:
+                    raise
+                except Exception as exc:
+                    message = str(exc)
+                    consecutive_scrape_failures += 1
+                    errors.append(f"crawl: {message}")
+                    emit({"type": "error", "stage": "crawl", "message": message})
+                    if consecutive_scrape_failures >= CONSECUTIVE_SCRAPE_FAIL_LIMIT:
+                        halt(
+                            f"Stopped: repeated scrape failures after {len(seen_pages)}/{page_budget} pages"
+                        )
+                    if halt_reason:
+                        break
+                    continue
                 meta = _metadata(doc)
                 publish_page(href, doc, meta)
                 crawled += 1
-            level = "ok" if crawled else "warn"
+                consecutive_scrape_failures = 0
+                if halt_reason:
+                    emit(
+                        {
+                            "type": "log",
+                            "level": "warn",
+                            "message": halt_reason,
+                        }
+                    )
+                    break
+            level = "ok" if crawled or seen_pages or skipped else "warn"
             emit(
                 {
                     "type": "log",
                     "level": level,
-                    "message": f"Crawl completed · {crawled} pages",
+                    "message": (
+                        f"Crawl completed · {len(seen_pages)}/{page_budget} pages"
+                        + (f" · skipped {skipped} already crawled" if skipped else "")
+                    ),
                 }
             )
-            if crawled == 0 and not listings:
+            if crawled == 0 and not listings and not halt_reason and not seen_pages and not skipped:
                 errors.append("Crawl returned 0 pages")
                 emit({"type": "error", "stage": "crawl", "message": "Crawl returned 0 pages"})
+        except CrawlStopped:
+            halt_reason = halt_reason or "Stopped"
         except Exception as exc:
-            errors.append(f"crawl: {exc}")
-            emit({"type": "error", "stage": "crawl", "message": str(exc)})
+            message = str(exc)
+            crawl_blocked = looks_blocked(message)
+            errors.append(f"crawl: {message}")
+            emit(
+                {
+                    "type": "error",
+                    "stage": "crawl",
+                    "message": message,
+                    "blocked": crawl_blocked,
+                    "site_unreachable": crawl_blocked and not reached_site,
+                }
+            )
+            if crawl_blocked:
+                mark_site_unreachable()
 
+    align_listing_fields(list(listings.values()))
     records = [_listing_record(item, source) for item in listings.values()]
+    scope_name = str(source.get("scope") or "site")
+    if scope_name in {"listings", "products"}:
+        records = [row for row in records if _item_url(str(row.get("url") or ""), start, source, defaults)]
+    align_listing_fields(records)
     records.sort(key=lambda row: row["url"])
-    if not records:
-        message = "No listing URLs found on the crawled pages"
+    if not records and not halt_reason and not stopped():
+        scope = str(source.get("scope") or "site")
+        labels = {
+            "products": "No product URLs found on the crawled pages",
+            "videos": "No video links found on the crawled pages",
+            "contact": "No public contact info found on the crawled pages",
+            "linkedin": "No public LinkedIn links found on the crawled pages",
+            "site": "No pages found on the crawled site",
+        }
+        message = labels.get(scope, "No listing URLs found on the crawled pages")
         if message not in errors:
             errors.append(message)
             emit({"type": "error", "stage": "listings", "message": message})
@@ -513,9 +1191,13 @@ def harvest_source(
         "kind": source.get("kind"),
         "name": source.get("name"),
         "start_url": start,
+        "scope": scope_name,
         "ok": bool(records),
         "listing_count": len(records),
         "page_count": len(slim_pages),
+        "contact_count": len(found_emails) + len(found_phones),
+        "emails": list(found_emails.values()),
+        "phones": list(found_phones.values()),
         "errors": errors,
         "pages": slim_pages,
         "listings": records,
@@ -526,8 +1208,12 @@ def harvest_source(
             "ok": result["ok"],
             "listing_count": result["listing_count"],
             "page_count": result["page_count"],
+            "contact_count": result["contact_count"],
             "error_count": len(errors),
             "stopped": stopped(),
+            "blocked": run_blocked,
+            "site_unreachable": run_blocked,
+            "message": halt_reason or ("Stopped" if stopped() else "done"),
         }
     )
     result["_page_docs"] = page_docs
@@ -560,7 +1246,13 @@ def cmd_listings(args: argparse.Namespace) -> int:
             continue
         print(f"\n[{source_id}] {_start_url(source)}")
         result = harvest_source(
-            client, source, defaults, timeout_ms, crawl_limit, map_limit
+            client,
+            source,
+            defaults,
+            timeout_ms,
+            crawl_limit,
+            map_limit,
+            options={"scope": str(source.get("scope") or "listings")},
         )
         stored = {key: value for key, value in result.items() if not key.startswith("_")}
         write_json(run_dir / f"{source_id}.listings.json", stored)

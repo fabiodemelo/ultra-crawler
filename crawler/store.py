@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
 def project_root() -> Path:
@@ -26,6 +31,72 @@ def new_run_dir() -> Path:
     path = runs_dir() / stamp
     path.mkdir(parents=True, exist_ok=False)
     return path
+
+
+_CRAWLED_LOCK = threading.Lock()
+
+
+@contextmanager
+def _crawled_guard() -> Iterator[None]:
+    path = crawled_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name("crawled.lock")
+    with _CRAWLED_LOCK:
+        with open(lock_path, "a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def crawled_path() -> Path:
+    return project_root() / "data" / "crawled.json"
+
+
+def crawled_key(url: str) -> str:
+    raw = str(url or "").strip().split("#", 1)[0]
+    if not raw:
+        return ""
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if not host:
+        return raw.rstrip("/")
+    path = parsed.path.rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{host}{path}{query}"
+
+
+def _read_crawled_urls() -> set[str] | None:
+    path = crawled_path()
+    if not path.exists():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    raw = payload.get("urls") if isinstance(payload, dict) else payload
+    if not isinstance(raw, list):
+        return None
+    return {crawled_key(item) for item in raw if crawled_key(str(item))}
+
+
+def load_crawled_urls() -> set[str]:
+    with _crawled_guard():
+        urls = _read_crawled_urls()
+    return urls or set()
+
+
+def remember_crawled_url(url: str) -> None:
+    key = crawled_key(url)
+    if not key:
+        return
+    with _crawled_guard():
+        urls = _read_crawled_urls()
+        if urls is None or key in urls:
+            return
+        urls.add(key)
+        write_json(crawled_path(), {"urls": sorted(urls)})
 
 
 def write_json(path: Path, payload: Any) -> None:

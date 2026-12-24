@@ -4,61 +4,141 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import UTC, datetime
+import re
+from datetime import datetime
 from html import escape
 from typing import Any
+from urllib.parse import urlparse
+
+from crawler.extract import STANDARD_LISTING_FIELDS, align_listing_fields
+
+EXPORT_SKIP = {"markdown", "preview", "detail"}
+PREFERRED_COLUMNS = (
+    "id",
+    "title",
+    "description",
+    "price",
+    "url",
+    *STANDARD_LISTING_FIELDS,
+    "source",
+    "kind",
+)
 
 
-def _rows(snapshot: dict[str, Any]) -> list[dict[str, str]]:
-    listings = snapshot.get("listings") or []
+def _kind_label(kind: Any) -> str:
+    value = str(kind or "")
+    if not value or value == "page":
+        return value
+    try:
+        from crawler.types import list_types
+
+        names = {item["id"]: item["name"] for item in list_types()}
+    except Exception:
+        return value
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if len(parts) > 1:
+        return ", ".join(names.get(part, part) for part in parts)
+    return names.get(value, value)
+
+
+def _site_name(snapshot: dict[str, Any]) -> str:
+    source = snapshot.get("source") if isinstance(snapshot.get("source"), dict) else {}
+    name = str((source or {}).get("name") or "").strip()
+    if name:
+        return name
+    host = urlparse(str(snapshot.get("url") or "")).netloc.removeprefix("www.")
+    return host or "site"
+
+
+def export_filename(snapshot: dict[str, Any], ext: str) -> str:
+    site = re.sub(r'[\\/:*?"<>|]+', " ", _site_name(snapshot))
+    site = re.sub(r"\s+", " ", site).strip() or "site"
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    suffix = ext.lstrip(".")
+    return f"Ultra - {site} - {stamp}.{suffix}"
+
+
+def _listing_items(snapshot: dict[str, Any]) -> list[dict[str, str]]:
+    listings = [dict(item) for item in (snapshot.get("listings") or []) if isinstance(item, dict)]
     if listings:
-        return [
+        align_listing_fields(listings)
+        return listings
+    pages = []
+    for page in snapshot.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        pages.append(
             {
-                "id": str(item.get("id") or ""),
-                "title": str(item.get("title") or ""),
-                "url": str(item.get("url") or ""),
-                "source": str(item.get("source") or ""),
-                "kind": str(item.get("kind") or ""),
+                "id": "",
+                "title": str(page.get("title") or ""),
+                "description": str(page.get("preview") or "")[:240],
+                "url": str(page.get("url") or ""),
+                "source": "",
+                "kind": "page",
             }
-            for item in listings
-        ]
-    return [
-        {
-            "id": "",
-            "title": str(page.get("title") or ""),
-            "url": str(page.get("url") or ""),
-            "source": "",
-            "kind": "page",
-        }
-        for page in snapshot.get("pages") or []
-    ]
+        )
+    align_listing_fields(pages)
+    return pages
+
+
+def _columns(rows: list[dict[str, str]]) -> list[str]:
+    seen: list[str] = []
+    for key in PREFERRED_COLUMNS:
+        if key not in seen:
+            seen.append(key)
+    extras: list[str] = []
+    for row in rows:
+        for key in row:
+            if key in EXPORT_SKIP or key in seen or key in extras:
+                continue
+            extras.append(key)
+    extras.sort()
+    return seen + extras
+
+
+def _rows(snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, str]]]:
+    items = _listing_items(snapshot)
+    columns = _columns(items)
+    rows: list[dict[str, str]] = []
+    for item in items:
+        row = {column: str(item.get(column) or "") for column in columns}
+        if "kind" in row:
+            row["kind"] = _kind_label(item.get("kind"))
+        rows.append(row)
+    return columns, rows
 
 
 def export_csv(snapshot: dict[str, Any]) -> bytes:
+    columns, rows = _rows(snapshot)
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=["id", "title", "url", "source", "kind"])
+    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
-    writer.writerows(_rows(snapshot))
+    writer.writerows(rows)
     return buffer.getvalue().encode("utf-8")
 
 
 def export_html(snapshot: dict[str, Any]) -> bytes:
-    rows = _rows(snapshot)
-    host = escape(str(snapshot.get("url") or "Ultra - Web Crawler"))
-    generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    items = "\n".join(
-        "<tr>"
-        f"<td>{escape(row['title'] or row['id'] or 'Untitled')}</td>"
-        f"<td><a href=\"{escape(row['url'])}\">{escape(row['url'])}</a></td>"
-        f"<td>{escape(row['kind'])}</td>"
-        "</tr>"
-        for row in rows
-    )
+    columns, rows = _rows(snapshot)
+    host = escape(_site_name(snapshot))
+    generated = datetime.now().strftime("%Y-%m-%d")
+    visible = [column for column in columns if column != "kind"]
+    head = "".join(f"<th>{escape(column.replace('_', ' ').title())}</th>" for column in visible)
+    body = []
+    for row in rows:
+        cells = []
+        for column in visible:
+            value = row.get(column) or ""
+            if column == "url" and value:
+                cells.append(f"<td><a href=\"{escape(value)}\">{escape(value)}</a></td>")
+            else:
+                cells.append(f"<td>{escape(value)}</td>")
+        body.append("<tr>" + "".join(cells) + "</tr>")
+    items = "\n".join(body)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Ultra - Web Crawler export · {host}</title>
+  <title>Ultra - {host} - {generated}</title>
   <style>
     body {{ font: 15px/1.45 -apple-system, sans-serif; margin: 32px; color: #161616; }}
     h1 {{ margin: 0 0 6px; }}
@@ -69,12 +149,12 @@ def export_html(snapshot: dict[str, Any]) -> bytes:
   </style>
 </head>
 <body>
-  <h1>Ultra - Web Crawler export</h1>
-  <p>{host} · {len(rows)} items · {generated}</p>
+  <h1>Ultra - {host}</h1>
+  <p>{len(rows)} items · {generated}</p>
   <table>
-    <thead><tr><th>Title</th><th>URL</th><th>Kind</th></tr></thead>
+    <thead><tr>{head}</tr></thead>
     <tbody>
-      {items or "<tr><td colspan='3'>No items in this run.</td></tr>"}
+      {items or f"<tr><td colspan='{max(len(visible), 1)}'>No items in this run.</td></tr>"}
     </tbody>
   </table>
 </body>
@@ -88,17 +168,21 @@ def _pdf_escape(text: str) -> str:
 
 
 def export_pdf(snapshot: dict[str, Any]) -> bytes:
-    rows = _rows(snapshot)
+    _columns_unused, rows = _rows(snapshot)
     lines = [
-        "Ultra - Web Crawler export",
+        f"Ultra - {_site_name(snapshot)}",
         str(snapshot.get("url") or ""),
         f"{len(rows)} items",
         "",
     ]
     for row in rows[:80]:
-        title = (row["title"] or row["id"] or "Untitled")[:90]
+        title = (row.get("title") or row.get("id") or "Untitled")[:90]
         lines.append(title)
-        lines.append(row["url"][:110])
+        if row.get("description"):
+            lines.append(row["description"][:110])
+        if row.get("price"):
+            lines.append(row["price"][:40])
+        lines.append((row.get("url") or "")[:110])
         lines.append("")
     content_lines = ["BT", "/F1 11 Tf", "50 760 Td", "14 TL"]
     for index, line in enumerate(lines):

@@ -3,27 +3,46 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import re
+import socket
 import threading
 import time
 import uuid
+import webbrowser
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from crawler import __version__
 from crawler.client import api_url, make_client
-from crawler.export import EXPORTERS
+from crawler.export import EXPORTERS, export_filename
+from crawler.extract import merge_listing_fields
 from crawler.listings import harvest_source, resolve_source
-from crawler.sites import catalog_config, create_site, delete_site, get_site, list_sites, update_site
+from crawler.groups import create_group, delete_group, get_group, list_groups, update_group
+from crawler.sites import (
+    assign_site_group,
+    catalog_config,
+    classify_site_test,
+    create_site,
+    delete_site,
+    get_site,
+    list_sites,
+    public_url,
+    record_site_test,
+    update_site,
+)
 from crawler.store import new_run_dir, runs_dir, write_json
+from crawler.types import create_type, delete_type, get_type, list_types, update_type
 
 FREQUENCY_HOURS = {
     "once": 0,
@@ -31,6 +50,13 @@ FREQUENCY_HOURS = {
     "6h": 6,
     "daily": 24,
 }
+FAVICON_CACHE: dict[str, tuple[bytes, str, float]] = {}
+FAVICON_TTL = 86400
+MAX_FAVICON_BYTES = 256_000
+MAX_HTML_BYTES = 200_000
+ICON_LINK = re.compile(r"<link\b[^>]*>", re.I)
+ICON_REL = re.compile(r"""rel=["'][^"']*icon[^"']*["']""", re.I)
+ICON_HREF = re.compile(r"""href=["']([^"']+)["']""", re.I)
 
 
 def _config() -> dict[str, Any]:
@@ -41,19 +67,22 @@ UI_DIR = Path(__file__).resolve().parent / "desktop_ui"
 
 class CrawlRequest(BaseModel):
     url: str
+    site_id: str = Field(default="", max_length=64)
     crawl_limit: int = Field(default=8, ge=0, le=40)
     map_limit: int = Field(default=40, ge=1, le=200)
-    scope: str = Field(default="listings")
+    scope: str = Field(default="site")
     intent: str = Field(default="", max_length=200)
     pause_seconds: float = Field(default=1, ge=0, le=30)
     frequency: str = Field(default="once")
+    skip_crawled: bool = False
+    scope_override: bool = False
 
     @field_validator("scope")
     @classmethod
     def known_scope(cls, value: str) -> str:
         scope = value.strip().lower()
-        if scope not in {"site", "products", "listings", "other"}:
-            raise ValueError("Scope must be site, products, listings, or other")
+        if scope not in {"site", "products", "listings", "videos", "contact", "linkedin", "other"}:
+            raise ValueError("Scope must be site, products, listings, videos, contact, linkedin, or other")
         return scope
 
     @field_validator("frequency")
@@ -82,20 +111,60 @@ class CrawlRequest(BaseModel):
             raise ValueError("Enter a real site URL, for example https://gsaauctions.gov")
         return raw
 
+    @field_validator("site_id")
+    @classmethod
+    def clean_site_id(cls, value: str) -> str:
+        return str(value or "").strip().lower()
+
+
+class TypeRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("Enter a type name")
+        if len(name) > 40:
+            raise ValueError("Type name must be 40 characters or fewer")
+        return name
+
+
+class GroupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("Enter a group name")
+        if len(name) > 40:
+            raise ValueError("Group name must be 40 characters or fewer")
+        return name
+
 
 class SiteRequest(BaseModel):
     name: str
-    kind: str = "custom"
+    kind: str = ""
+    kinds: list[str] = Field(default_factory=list)
     url: str
     crawl_url: str = ""
     listing_patterns: list[str] | str = Field(default_factory=list)
     include_paths: list[str] | str = Field(default_factory=list)
     exclude_paths: list[str] | str = Field(default_factory=list)
-    scope: str = "listings"
+    scope: str = "site"
     intent: str = Field(default="", max_length=200)
     pause_seconds: float = Field(default=1, ge=0, le=30)
     frequency: str = "once"
     crawl_limit: int = Field(default=8, ge=1, le=40)
+    group: str | None = None
+    display_photo: bool = True
+
+
+class SiteGroupRequest(BaseModel):
+    group: str = ""
 
 
 class RunState:
@@ -112,7 +181,9 @@ class RunState:
         self.pages: list[dict[str, Any]] = []
         self.listings: list[dict[str, Any]] = []
         self.discovered: list[str] = []
-        self.errors: list[dict[str, str]] = []
+        self.errors: list[dict[str, Any]] = []
+        self.emails: list[str] = []
+        self.phones: list[str] = []
         self.page_docs: dict[str, dict[str, Any]] = {}
         self.subscribers: list[asyncio.Queue[dict[str, Any] | None]] = []
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -138,6 +209,8 @@ class RunState:
                 "listings": list(self.listings),
                 "discovered": list(self.discovered),
                 "errors": list(self.errors),
+                "emails": list(self.emails),
+                "phones": list(self.phones),
                 "events": list(self.events[-200:]),
                 "summary": dict(self.summary),
                 "options": dict(self.options),
@@ -150,12 +223,13 @@ class RunState:
                     "listings": len(self.listings),
                     "discovered": len(self.discovered),
                     "errors": len(self.errors),
+                    "contacts": len(self.emails) + len(self.phones),
                 },
             }
 
 
 state = RunState()
-app = FastAPI(title="Ultra - Web Crawler", docs_url=None, redoc_url=None)
+app = FastAPI(title="Ultra - Web Crawler", version=__version__, docs_url=None, redoc_url=None)
 
 
 def _now() -> str:
@@ -196,8 +270,22 @@ def _handle_event(event: dict[str, Any]) -> None:
             existing = next((item for item in state.listings if item.get("url") == url), None)
             if existing is None:
                 state.listings.append(listing)
-            elif listing.get("title") and not existing.get("title"):
-                existing["title"] = listing["title"]
+            else:
+                merge_listing_fields(existing, listing)
+                for key, value in listing.items():
+                    if key in {"url"}:
+                        continue
+                    if value and not existing.get(key):
+                        existing[key] = value
+        elif kind == "contacts":
+            emails = [str(item) for item in (event.get("emails") or []) if item]
+            phones = [str(item) for item in (event.get("phones") or []) if item]
+            for email in emails:
+                if email not in state.emails:
+                    state.emails.append(email)
+            for phone in phones:
+                if phone not in state.phones:
+                    state.phones.append(phone)
         elif kind == "discovered":
             href = str(event.get("url") or "")
             if href and href not in state.discovered:
@@ -207,6 +295,8 @@ def _handle_event(event: dict[str, Any]) -> None:
                 {
                     "stage": str(event.get("stage") or "run"),
                     "message": str(event.get("message") or "unknown error"),
+                    "blocked": bool(event.get("blocked")),
+                    "site_unreachable": bool(event.get("site_unreachable")),
                 }
             )
             state.phase = "error"
@@ -219,16 +309,116 @@ def _handle_event(event: dict[str, Any]) -> None:
                 "page_count": event.get("page_count"),
                 "error_count": event.get("error_count"),
                 "stopped": event.get("stopped"),
+                "blocked": bool(event.get("site_unreachable") or event.get("blocked")),
+                "site_unreachable": bool(event.get("site_unreachable")),
+                "message": event.get("message"),
             }
+        source = dict(state.source)
+        listing_count = int(event.get("listing_count") or len(state.listings) or 0)
+        page_count = int(event.get("page_count") or len(state.pages) or 0)
+        errors = list(state.errors)
+        unreachable = bool(event.get("site_unreachable") or state.summary.get("site_unreachable"))
+        blocked = bool(event.get("blocked") or state.summary.get("blocked") or unreachable)
+    if kind == "done":
+        try:
+            _persist_site_test(
+                source,
+                {
+                    "listing_count": listing_count,
+                    "page_count": page_count,
+                    "errors": errors,
+                    "blocked": blocked,
+                    "site_unreachable": unreachable,
+                },
+            )
+        except (OSError, ValueError, KeyError):
+            pass
     _broadcast(event)
+
+
+def _saved_site_id(source: dict[str, Any] | None) -> str:
+    site_id = str((source or {}).get("id") or "").strip()
+    if not site_id or site_id == "custom":
+        return ""
+    return site_id if get_site(site_id) else ""
+
+
+def _first_error_message(errors: list[Any] | None, fallback: str = "") -> str:
+    for item in errors or []:
+        if isinstance(item, dict):
+            message = str(item.get("message") or "").strip()
+        else:
+            message = str(item or "").strip()
+        if message:
+            return message[:300]
+    return str(fallback or "").strip()[:300]
+
+
+def _persist_site_test(source: dict[str, Any] | None, result: dict[str, Any] | None, *, error: str = "") -> None:
+    site_id = _saved_site_id(source)
+    if not site_id:
+        return
+    payload = result or {}
+    listing_count = int(payload.get("listing_count") or 0)
+    page_count = int(payload.get("page_count") or 0)
+    errors = payload.get("errors") or []
+    status = classify_site_test(
+        listing_count=listing_count,
+        page_count=page_count,
+        site_unreachable=bool(payload.get("site_unreachable")),
+        blocked=bool(payload.get("blocked") or payload.get("site_unreachable")),
+        errors=errors if errors else ([{"message": error}] if error else []),
+    )
+    record_site_test(
+        site_id,
+        status=status,
+        listing_count=listing_count,
+        page_count=page_count,
+        error="" if status == "listings" else _first_error_message(errors, error),
+        tested_at=_now(),
+    )
+
+
+def _site_for_url(url: str) -> dict[str, Any] | None:
+    host = _site_host(url)
+    needle = str(url or "").strip().rstrip("/")
+    for site in list_sites():
+        home = str(site.get("url") or "").strip().rstrip("/")
+        crawl = str(site.get("crawl_url") or site.get("url") or "").strip().rstrip("/")
+        if needle and needle in {home, crawl}:
+            return site
+        if host and host == _site_host(crawl or home):
+            return site
+    return None
+
+
+def _source_for_crawl(payload: CrawlRequest) -> dict[str, Any]:
+    site = get_site(payload.site_id) if payload.site_id else _site_for_url(payload.url)
+    if payload.site_id and not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    if site:
+        source = dict(site)
+        source["url"] = payload.url or str(site.get("crawl_url") or site.get("url") or "")
+        source["crawl_url"] = payload.url or str(site.get("crawl_url") or site.get("url") or "")
+        return source
+    return resolve_source(payload.url, _config())
+
+
+def _resolved_crawl_scope(payload: CrawlRequest, source: dict[str, Any]) -> tuple[str, str]:
+    if _saved_site_id(source) and not payload.scope_override:
+        return str(source.get("scope") or "site"), str(source.get("intent") or payload.intent or "")
+    return payload.scope, payload.intent
 
 
 def _run_harvest(payload: CrawlRequest) -> None:
     config = _config()
     defaults = config.get("defaults") or {}
-    source = resolve_source(payload.url, config)
+    with state.lock:
+        source = dict(state.source) if state.source else _source_for_crawl(payload)
+        options = dict(state.options)
     timeout_ms = int(defaults.get("timeout_ms", 60000))
     client = make_client(timeout=max(120.0, timeout_ms / 1000 + 30))
+    scope, intent = _resolved_crawl_scope(payload, source)
     try:
         result = harvest_source(
             client,
@@ -236,18 +426,30 @@ def _run_harvest(payload: CrawlRequest) -> None:
             defaults,
             timeout_ms,
             payload.crawl_limit,
-            payload.map_limit,
+            (
+                max(payload.map_limit, payload.crawl_limit, 40)
+                if payload.skip_crawled
+                else min(payload.map_limit, max(payload.crawl_limit, 1))
+            ),
             on_event=_handle_event,
             should_stop=state.stop.is_set,
             options={
-                "scope": payload.scope,
-                "intent": payload.intent,
+                "scope": options.get("scope") or scope,
+                "intent": options.get("intent") if "intent" in options else intent,
                 "pause_seconds": payload.pause_seconds,
+                "skip_crawled": payload.skip_crawled,
             },
         )
         page_docs = result.pop("_page_docs", {})
         with state.lock:
             state.page_docs = page_docs
+            summary = dict(state.summary)
+        result["site_unreachable"] = bool(summary.get("site_unreachable") or result.get("site_unreachable"))
+        result["blocked"] = bool(summary.get("blocked") or result.get("blocked"))
+        try:
+            _persist_site_test(source, result)
+        except (OSError, ValueError, KeyError):
+            pass
         try:
             run_dir = new_run_dir()
             write_json(
@@ -257,7 +459,18 @@ def _run_harvest(payload: CrawlRequest) -> None:
         except OSError:
             pass
     except Exception as exc:  # noqa: BLE001
-        _handle_event({"type": "error", "stage": "run", "message": str(exc)})
+        from crawler.listings import looks_blocked
+
+        blocked = looks_blocked(str(exc))
+        _handle_event(
+            {
+                "type": "error",
+                "stage": "run",
+                "message": str(exc),
+                "blocked": blocked,
+                "site_unreachable": blocked,
+            }
+        )
         _handle_event(
             {
                 "type": "done",
@@ -266,8 +479,24 @@ def _run_harvest(payload: CrawlRequest) -> None:
                 "page_count": 0,
                 "error_count": 1,
                 "stopped": state.stop.is_set(),
+                "blocked": blocked,
+                "site_unreachable": blocked,
             }
         )
+        try:
+            _persist_site_test(
+                source,
+                {
+                    "listing_count": 0,
+                    "page_count": 0,
+                    "errors": [str(exc)],
+                    "blocked": blocked,
+                    "site_unreachable": blocked,
+                },
+                error=str(exc),
+            )
+        except (OSError, ValueError, KeyError):
+            pass
     finally:
         hours = FREQUENCY_HOURS.get(payload.frequency, 0)
         with state.lock:
@@ -325,7 +554,95 @@ def health() -> dict[str, Any]:
     except httpx.HTTPError as exc:
         engine["error"] = str(exc)
     snap = state.snapshot()
-    return {"ok": engine["ok"], "engine": engine, "run": snap}
+    return {"ok": engine["ok"], "version": __version__, "engine": engine, "run": snap}
+
+
+@app.get("/api/types")
+def types() -> dict[str, Any]:
+    try:
+        return {"types": list_types()}
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/types/{type_id}")
+def read_type(type_id: str) -> dict[str, Any]:
+    item = get_type(type_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Type not found")
+    return item
+
+
+@app.post("/api/types")
+def add_type(payload: TypeRequest) -> dict[str, Any]:
+    try:
+        return create_type(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/types/{type_id}")
+def edit_type(type_id: str, payload: TypeRequest) -> dict[str, Any]:
+    try:
+        return update_type(type_id, payload.model_dump())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Type not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/types/{type_id}")
+def remove_type(type_id: str) -> dict[str, Any]:
+    try:
+        return delete_type(type_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Type not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/groups")
+def groups() -> dict[str, Any]:
+    try:
+        return {"groups": list_groups()}
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/groups/{group_id}")
+def read_group(group_id: str) -> dict[str, Any]:
+    item = get_group(group_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Group not found")
+    return item
+
+
+@app.post("/api/groups")
+def add_group(payload: GroupRequest) -> dict[str, Any]:
+    try:
+        return create_group(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/groups/{group_id}")
+def edit_group(group_id: str, payload: GroupRequest) -> dict[str, Any]:
+    try:
+        return update_group(group_id, payload.model_dump())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Group not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/groups/{group_id}")
+def remove_group(group_id: str) -> dict[str, Any]:
+    try:
+        return delete_group(group_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Group not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/sources")
@@ -339,6 +656,24 @@ def read_source(site_id: str) -> dict[str, Any]:
     if not site:
         raise HTTPException(status_code=404, detail="Site not found")
     return site
+
+
+@app.get("/api/sources/{site_id}/last-run")
+def read_source_last_run(site_id: str) -> dict[str, Any]:
+    site = get_site(site_id)
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    return last_run_payload(site)
+
+
+@app.put("/api/sources/{site_id}/group")
+def assign_source_group(site_id: str, payload: SiteGroupRequest) -> dict[str, Any]:
+    try:
+        return assign_site_group(site_id, payload.group)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Site not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/sources")
@@ -370,6 +705,172 @@ def remove_source(site_id: str) -> dict[str, Any]:
 
 def _site_host(url: str) -> str:
     return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def _normalize_run_errors(errors: Any) -> list[Any]:
+    rows: list[Any] = []
+    for item in errors or []:
+        if isinstance(item, dict):
+            rows.append(item)
+        elif str(item or "").strip():
+            rows.append({"message": str(item).strip(), "stage": "run"})
+    return rows
+
+
+def _iter_saved_runs() -> list[tuple[float, str, dict[str, Any], str]]:
+    root = runs_dir()
+    if not root.exists():
+        return []
+    rows: list[tuple[float, str, dict[str, Any], str]] = []
+    for folder in root.iterdir():
+        if not folder.is_dir():
+            continue
+        try:
+            stamp = folder.stat().st_mtime
+        except OSError:
+            continue
+        seen: set[str] = set()
+        for pattern in ("*.desktop.json", "*.listings.json"):
+            for path in folder.glob(pattern):
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                file_id = str(payload.get("id") or path.name.split(".", 1)[0]).strip()
+                key = f"{folder.name}:{file_id}"
+                if not file_id or key in seen:
+                    continue
+                seen.add(key)
+                rows.append((stamp, file_id, payload, folder.name))
+    rows.sort(key=lambda item: item[0], reverse=True)
+    return rows
+
+
+def last_run_payload(site: dict[str, Any]) -> dict[str, Any]:
+    site_id = str(site.get("id") or "").strip()
+    hosts = {
+        _site_host(str(site.get("url") or "")),
+        _site_host(str(site.get("crawl_url") or "")),
+    }
+    hosts.discard("")
+    chosen: dict[str, Any] | None = None
+    run_name = ""
+    saved = _iter_saved_runs()
+    for _stamp, file_id, payload, folder in saved:
+        if file_id == site_id:
+            chosen = payload
+            run_name = folder
+            break
+    if chosen is None:
+        for _stamp, _file_id, payload, folder in saved:
+            start = str(payload.get("start_url") or payload.get("url") or "")
+            if _site_host(start) in hosts:
+                chosen = payload
+                run_name = folder
+                break
+    start_url = str(site.get("crawl_url") or site.get("url") or "")
+    if not chosen:
+        return {
+            "found": False,
+            "id": site_id,
+            "name": site.get("name") or "",
+            "url": start_url,
+            "running": False,
+            "phase": "idle",
+            "pages": [],
+            "listings": [],
+            "discovered": [],
+            "errors": [],
+            "emails": [],
+            "phones": [],
+            "events": [],
+            "ok": False,
+            "listing_count": 0,
+            "page_count": 0,
+        }
+    pages = [page for page in (chosen.get("pages") or []) if isinstance(page, dict)]
+    listings = [item for item in (chosen.get("listings") or []) if isinstance(item, dict)]
+    errors = _normalize_run_errors(chosen.get("errors"))
+    return {
+        "found": True,
+        "id": site_id,
+        "name": chosen.get("name") or site.get("name") or "",
+        "url": str(chosen.get("start_url") or chosen.get("url") or start_url),
+        "run": run_name,
+        "running": False,
+        "phase": "error" if errors and not listings else "done",
+        "pages": pages,
+        "listings": listings,
+        "discovered": [],
+        "errors": errors,
+        "emails": chosen.get("emails") or [],
+        "phones": chosen.get("phones") or [],
+        "events": [],
+        "ok": bool(chosen.get("ok")),
+        "listing_count": int(chosen.get("listing_count") or len(listings)),
+        "page_count": int(chosen.get("page_count") or len(pages)),
+        "site_unreachable": bool(chosen.get("site_unreachable")),
+        "blocked": bool(chosen.get("blocked")),
+        "started_at": str(site.get("last_test_at") or ""),
+        "options": {
+            "scope": chosen.get("scope") or site.get("scope") or "site",
+            "intent": chosen.get("intent") or site.get("intent") or "",
+        },
+        "source": {"id": site_id, "name": site.get("name") or "", "kind": site.get("kind") or ""},
+        "summary": {
+            "site_unreachable": bool(chosen.get("site_unreachable")),
+            "blocked": bool(chosen.get("blocked")),
+        },
+    }
+
+
+def catalog_stats_payload() -> dict[str, int]:
+    latest_by_id: dict[str, dict[str, Any]] = {}
+    latest_by_host: dict[str, dict[str, Any]] = {}
+    for _stamp, file_id, payload, _folder in _iter_saved_runs():
+        if file_id and file_id not in latest_by_id:
+            latest_by_id[file_id] = payload
+        host = _site_host(str(payload.get("start_url") or payload.get("url") or ""))
+        if host and host not in latest_by_host:
+            latest_by_host[host] = payload
+    pages = 0
+    listings = 0
+    mapped = 0
+    errors = 0
+    for site in list_sites():
+        site_id = str(site.get("id") or "").strip()
+        chosen = latest_by_id.get(site_id)
+        if chosen is None:
+            hosts = {
+                _site_host(str(site.get("url") or "")),
+                _site_host(str(site.get("crawl_url") or "")),
+            }
+            hosts.discard("")
+            for host in hosts:
+                if host in latest_by_host:
+                    chosen = latest_by_host[host]
+                    break
+        if chosen is None:
+            pages += int(site.get("last_test_page_count") or 0)
+            listings += int(site.get("last_test_listing_count") or 0)
+            if str(site.get("last_test_error") or "").strip():
+                errors += 1
+            continue
+        page_rows = [page for page in (chosen.get("pages") or []) if isinstance(page, dict)]
+        listing_rows = [item for item in (chosen.get("listings") or []) if isinstance(item, dict)]
+        pages += int(chosen.get("page_count") or len(page_rows))
+        listings += int(chosen.get("listing_count") or len(listing_rows))
+        discovered = chosen.get("discovered") or []
+        mapped += len(discovered) if isinstance(discovered, list) else 0
+        errors += len(_normalize_run_errors(chosen.get("errors")))
+    return {
+        "pages": pages,
+        "listings": listings,
+        "mapped": mapped,
+        "errors": errors,
+    }
 
 
 def dashboard_payload() -> dict[str, Any]:
@@ -404,12 +905,14 @@ def dashboard_payload() -> dict[str, Any]:
             sites.add(host)
         pages += int((snap.get("stats") or {}).get("pages") or 0)
         info += int((snap.get("stats") or {}).get("listings") or 0)
+    catalog = catalog_stats_payload()
     return {
         "sites": len(sites),
         "pages": pages,
         "info": info,
         "chars": chars,
         "runs": runs,
+        "catalog": catalog,
     }
 
 
@@ -421,6 +924,21 @@ def dashboard() -> dict[str, Any]:
 @app.get("/api/state")
 def current_state() -> dict[str, Any]:
     return state.snapshot()
+
+
+class OpenRequest(BaseModel):
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def public_http_url(cls, value: str) -> str:
+        return CrawlRequest.public_http_url(value)
+
+
+@app.post("/api/open")
+def open_original(payload: OpenRequest) -> dict[str, Any]:
+    webbrowser.open(payload.url, new=2)
+    return {"ok": True, "url": payload.url}
 
 
 @app.get("/api/page")
@@ -438,6 +956,8 @@ def page_detail(url: str) -> dict[str, Any]:
 
 @app.post("/api/crawl")
 def start_crawl(payload: CrawlRequest) -> dict[str, Any]:
+    source = _source_for_crawl(payload)
+    scope, intent = _resolved_crawl_scope(payload, source)
     with state.lock:
         if state.running:
             raise HTTPException(status_code=409, detail="A crawl is already running")
@@ -446,13 +966,14 @@ def start_crawl(payload: CrawlRequest) -> dict[str, Any]:
         state.run_id = uuid.uuid4().hex[:12]
         state.phase = "start"
         state.url = payload.url
-        state.source = resolve_source(payload.url, _config())
+        state.source = source
         state.options = {
-            "scope": payload.scope,
-            "intent": payload.intent,
+            "scope": scope,
+            "intent": intent,
             "pause_seconds": payload.pause_seconds,
             "frequency": payload.frequency,
             "crawl_limit": payload.crawl_limit,
+            "skip_crawled": payload.skip_crawled,
         }
         state.started_at = _now()
         state.events = []
@@ -460,6 +981,8 @@ def start_crawl(payload: CrawlRequest) -> dict[str, Any]:
         state.listings = []
         state.discovered = []
         state.errors = []
+        state.emails = []
+        state.phones = []
         state.page_docs = {}
         state.summary = {}
         source = dict(state.source)
@@ -469,6 +992,7 @@ def start_crawl(payload: CrawlRequest) -> dict[str, Any]:
             "type": "status",
             "phase": "start",
             "message": f"Starting crawl of {payload.url}",
+            "scope": scope,
             "source": {
                 "id": source.get("id"),
                 "name": source.get("name"),
@@ -486,8 +1010,13 @@ def stop_crawl() -> dict[str, Any]:
     with state.lock:
         state.schedule_payload = None
         state.next_run = None
+        running = state.running
+        if running:
+            state.phase = "stopping"
     _broadcast({"type": "log", "level": "warn", "message": "Stop requested"})
-    return {"ok": True}
+    if running:
+        _broadcast({"type": "status", "phase": "stopping", "message": "Stopping"})
+    return {"ok": True, "running": running}
 
 
 @app.get("/api/export/{fmt}")
@@ -495,11 +1024,12 @@ def export_results(fmt: str) -> Response:
     exporter = EXPORTERS.get(fmt)
     if exporter is None:
         raise HTTPException(status_code=404, detail="Use csv, html, or pdf")
-    media_type, filename, builder = exporter
+    media_type, _filename, builder = exporter
     snapshot = state.snapshot()
     if not snapshot["listings"] and not snapshot["pages"]:
         raise HTTPException(status_code=404, detail="No crawl results to export yet")
     payload = builder(snapshot)
+    filename = export_filename(snapshot, fmt)
     return Response(
         content=payload,
         media_type=media_type,
@@ -536,6 +1066,167 @@ async def events() -> StreamingResponse:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(UI_DIR / "index.html")
+
+
+def _public_host(value: str) -> str:
+    raw = (value or "").strip().lower()
+    if not raw:
+        raise HTTPException(400, "Enter a public host")
+    if "://" in raw:
+        host = urlparse(raw).hostname or ""
+    else:
+        host = raw.split("/")[0].split(":")[0]
+    host = host.removeprefix("www.")
+    try:
+        public_url(f"https://{host}")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not ip.is_global:
+        raise HTTPException(400, "Enter a public host")
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise HTTPException(404, "Could not resolve host") from exc
+    for info in infos:
+        resolved = ipaddress.ip_address(info[4][0])
+        if not resolved.is_global:
+            raise HTTPException(400, "Enter a public host")
+    return host
+
+
+def _looks_like_image(data: bytes, content_type: str) -> bool:
+    if "image" in content_type:
+        return True
+    return data.startswith((b"\x00\x00\x01\x00", b"\x89PNG", b"GIF8", b"\xff\xd8", b"RIFF"))
+
+
+async def _fetch_public_image(client: httpx.AsyncClient, url: str) -> tuple[bytes, str] | None:
+    current = url
+    for _ in range(4):
+        parsed = urlparse(current)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        try:
+            _public_host(parsed.hostname)
+        except HTTPException:
+            return None
+        try:
+            response = await client.get(current)
+        except httpx.HTTPError:
+            return None
+        if response.status_code in {301, 302, 303, 307, 308}:
+            location = response.headers.get("location")
+            if not location:
+                return None
+            current = urljoin(current, location)
+            continue
+        if response.status_code >= 400:
+            return None
+        data = response.content
+        if not data or len(data) > MAX_FAVICON_BYTES:
+            return None
+        content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if not _looks_like_image(data, content_type):
+            return None
+        media = content_type if content_type.startswith("image/") else "image/x-icon"
+        return data, media
+    return None
+
+
+async def _fetch_public_html(client: httpx.AsyncClient, url: str) -> tuple[str, str] | None:
+    current = url
+    for _ in range(4):
+        parsed = urlparse(current)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        try:
+            _public_host(parsed.hostname)
+        except HTTPException:
+            return None
+        try:
+            response = await client.get(current)
+        except httpx.HTTPError:
+            return None
+        if response.status_code in {301, 302, 303, 307, 308}:
+            location = response.headers.get("location")
+            if not location:
+                return None
+            current = urljoin(current, location)
+            continue
+        if response.status_code >= 400:
+            return None
+        data = response.content[: MAX_HTML_BYTES + 1]
+        if not data or len(data) > MAX_HTML_BYTES:
+            data = data[:MAX_HTML_BYTES]
+        content_type = (response.headers.get("content-type") or "").lower()
+        if "html" not in content_type and not data.lstrip().startswith((b"<!DOCTYPE", b"<html", b"<HTML")):
+            return None
+        return data.decode("utf-8", "ignore"), str(response.url)
+    return None
+
+
+def _icon_urls_from_html(html: str, base: str) -> list[str]:
+    urls: list[str] = []
+    seen: set[str] = set()
+    for tag in ICON_LINK.findall(html):
+        if not ICON_REL.search(tag):
+            continue
+        match = ICON_HREF.search(tag)
+        if not match:
+            continue
+        href = urljoin(base, match.group(1).strip())
+        if href in seen:
+            continue
+        seen.add(href)
+        urls.append(href)
+    return urls
+
+
+async def _site_favicon(host: str) -> tuple[bytes, str]:
+    cached = FAVICON_CACHE.get(host)
+    now = time.time()
+    if cached and now - cached[2] < FAVICON_TTL:
+        return cached[0], cached[1]
+    urls = [
+        f"https://{host}/favicon.ico",
+        f"https://www.{host}/favicon.ico",
+        f"https://{host}/apple-touch-icon.png",
+    ]
+    headers = {"User-Agent": f"Ultra-Web-Crawler/{__version__}"}
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, headers=headers) as client:
+        for url in urls:
+            found = await _fetch_public_image(client, url)
+            if found:
+                FAVICON_CACHE[host] = (found[0], found[1], now)
+                return found
+        for page in (f"https://{host}/", f"https://www.{host}/"):
+            html = await _fetch_public_html(client, page)
+            if not html:
+                continue
+            for icon_url in _icon_urls_from_html(html[0], html[1]):
+                found = await _fetch_public_image(client, icon_url)
+                if found:
+                    FAVICON_CACHE[host] = (found[0], found[1], now)
+                    return found
+    raise HTTPException(404, "No favicon")
+
+
+@app.get("/api/favicon")
+async def site_favicon(host: str = Query(..., min_length=1, max_length=253)) -> Response:
+    data, media = await _site_favicon(_public_host(host))
+    return Response(content=data, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    ico = UI_DIR / "favicon.ico"
+    if ico.exists():
+        return FileResponse(ico, media_type="image/x-icon")
+    return FileResponse(UI_DIR / "favicon.png", media_type="image/png")
 
 
 app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
