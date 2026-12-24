@@ -7,7 +7,7 @@
     <link rel="icon" href="/ui/favicon.ico" sizes="any" />
     <link rel="icon" href="/ui/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/ui/icon.png" />
-    <link rel="stylesheet" href="/ui/styles.css?v=1.69" />
+    <link rel="stylesheet" href="/ui/styles.css?v=1.70" />
     <script>
       try {
         const pref = localStorage.getItem("ultra-theme") || "system";
@@ -107,7 +107,9 @@
             <div><span>Pages</span><strong id="statPages">0</strong></div>
             <div><span>Listings</span><strong id="statListings">0</strong></div>
             <div><span>Mapped</span><strong id="statMapped">0</strong></div>
-            <div><span>Errors</span><strong id="statErrors">0</strong></div>
+            <div class="stat-errors" id="errorsStat" role="button" tabindex="0" title="View and clear errors">
+              <span>Errors</span><strong id="statErrors">0</strong>
+            </div>
           </div>
           <p class="hint">Dynamic app: not every site can be crawled. You choose the site. Do not abuse speed. Public pages only.</p>
           <div class="rail-settings">
@@ -191,6 +193,21 @@
             <span class="results-meta" id="resultsMeta"></span>
           </div>
           <ol class="results-list" id="resultsList"></ol>
+        </section>
+
+        <section class="results-view hidden" id="errorsView">
+          <header class="results-head">
+            <div>
+              <p class="setup-kicker">Diagnostics</p>
+              <h2>Errors</h2>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="ghost" id="errorsClearAll" title="Dismiss every open error">Clear all</button>
+              <button type="button" class="ghost" id="errorsClose">Close</button>
+            </div>
+          </header>
+          <p class="results-meta" id="errorsMeta"></p>
+          <ol class="results-list" id="errorsList"></ol>
         </section>
 
         <section class="workspace" id="workspace">
@@ -540,7 +557,7 @@
         <span class="footer-spacer" aria-hidden="true"></span>
         <span class="footer-credit">Powered by <a href="https://www.demelos.com/" target="_blank" rel="noreferrer">demelos LLC</a></span>
         <span class="footer-right">
-          <span class="footer-version" id="footerVersion">v1.69</span>
+          <span class="footer-version" id="footerVersion">v1.70</span>
           <button type="button" class="footer-refresh" id="refreshBtn" title="Reload the app (Cmd+R)" aria-label="Refresh">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Refresh
@@ -549,6 +566,6 @@
       </footer>
     </div>
     <script src="/ui/radar.js?v=radar5"></script>
-    <script src="/ui/app.js?v=1.69"></script>
+    <script src="/ui/app.js?v=1.70"></script>
   </body>
 </html>

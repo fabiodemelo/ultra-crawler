@@ -511,7 +511,7 @@ function catalogStatTotals() {
   for (const site of state.sites) {
     pages += Number(site.last_test_page_count || 0);
     listings += Number(site.last_test_listing_count || 0);
-    if (String(site.last_test_error || "").trim() || site.last_test === "failed") errors += 1;
+    if (String(site.last_test_error || "").trim()) errors += 1;
   }
   return { pages, listings, mapped: 0, errors };
 }
@@ -3185,6 +3185,7 @@ async function loadResults() {
 
 function openResults() {
   resultsState.open = true;
+  if (errorsState.open) closeErrors();
   if (resultsEls.workspace) resultsEls.workspace.classList.add("hidden");
   resultsEls.view.classList.remove("hidden");
   resultsEls.btn.classList.add("active");
@@ -3207,6 +3208,136 @@ if (resultsEls.search)
     resultsState.timer = window.setTimeout(loadResults, 220);
   });
 if (resultsEls.site) resultsEls.site.addEventListener("change", loadResults);
+
+// ---- Errors view (open errors from the latest scan of every site) ----
+const errorsEls = {
+  stat: document.getElementById("errorsStat"),
+  view: document.getElementById("errorsView"),
+  close: document.getElementById("errorsClose"),
+  clearAll: document.getElementById("errorsClearAll"),
+  meta: document.getElementById("errorsMeta"),
+  list: document.getElementById("errorsList"),
+  workspace: document.getElementById("workspace"),
+};
+const errorsState = { open: false };
+
+function formatErrorStamp(stamp) {
+  const raw = String(stamp || "").trim();
+  if (!raw) return "";
+  const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/.exec(raw);
+  const date = match
+    ? new Date(Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]))
+    : new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw;
+  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+async function loadErrors() {
+  errorsEls.list.innerHTML = '<li class="results-empty">Loading errors…</li>';
+  try {
+    const response = await fetch("/api/errors");
+    const payload = await response.json();
+    const entries = payload.entries || [];
+    const siteCount = new Set(entries.map((entry) => entry.site_id)).size;
+    errorsEls.meta.textContent = entries.length
+      ? `${payload.total} error${payload.total === 1 ? "" : "s"} across ${siteCount} site${siteCount === 1 ? "" : "s"}`
+      : "No open errors.";
+    errorsEls.list.innerHTML = "";
+    if (!entries.length) {
+      const empty = document.createElement("li");
+      empty.className = "results-empty";
+      empty.textContent = "Every site is quiet. Errors from the next scan will show up here.";
+      errorsEls.list.appendChild(empty);
+      return;
+    }
+    const groups = new Map();
+    for (const entry of entries) {
+      if (!groups.has(entry.site_id)) groups.set(entry.site_id, []);
+      groups.get(entry.site_id).push(entry);
+    }
+    for (const rows of groups.values()) {
+      const first = rows[0];
+      const siteId = first.site_id;
+      const item = document.createElement("li");
+      item.className = "error-item";
+      const body = document.createElement("div");
+      body.className = "error-body";
+      const head = document.createElement("div");
+      head.className = "error-head";
+      const name = document.createElement("strong");
+      name.textContent = first.site;
+      head.appendChild(name);
+      if (first.group) {
+        const group = document.createElement("span");
+        group.className = "error-group";
+        group.textContent = first.group;
+        head.appendChild(group);
+      }
+      const when = formatErrorStamp(first.at);
+      if (when) {
+        const whenEl = document.createElement("span");
+        whenEl.className = "error-when";
+        whenEl.textContent = when;
+        head.appendChild(whenEl);
+      }
+      body.appendChild(head);
+      const msgs = document.createElement("ul");
+      msgs.className = "error-msgs";
+      const seen = new Set();
+      for (const row of rows) {
+        if (seen.has(row.message)) continue;
+        seen.add(row.message);
+        const li = document.createElement("li");
+        li.textContent = row.message;
+        msgs.appendChild(li);
+      }
+      body.appendChild(msgs);
+      item.appendChild(body);
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "error-clear";
+      clear.textContent = "Clear";
+      clear.addEventListener("click", () => clearErrors(siteId));
+      item.appendChild(clear);
+      errorsEls.list.appendChild(item);
+    }
+  } catch {
+    errorsEls.list.innerHTML = '<li class="results-empty">Could not load errors.</li>';
+  }
+}
+
+async function clearErrors(siteId) {
+  const body = JSON.stringify(siteId ? { site_id: siteId } : {});
+  try {
+    await fetch("/api/errors/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+  } catch {
+    return;
+  }
+  await Promise.all([loadErrors(), loadDashboard()]);
+}
+
+function openErrors() {
+  errorsState.open = true;
+  if (resultsState.open) closeResults();
+  if (errorsEls.workspace) errorsEls.workspace.classList.add("hidden");
+  errorsEls.view.classList.remove("hidden");
+  loadErrors();
+}
+
+function closeErrors() {
+  errorsState.open = false;
+  errorsEls.view.classList.add("hidden");
+  if (errorsEls.workspace) errorsEls.workspace.classList.remove("hidden");
+}
+
+if (errorsEls.stat)
+  errorsEls.stat.addEventListener("click", () => (errorsState.open ? closeErrors() : openErrors()));
+if (errorsEls.close) errorsEls.close.addEventListener("click", closeErrors);
+if (errorsEls.clearAll) errorsEls.clearAll.addEventListener("click", () => clearErrors(""));
 
 connectEvents();
 els.urlInput.focus();

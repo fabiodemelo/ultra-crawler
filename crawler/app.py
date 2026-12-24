@@ -37,8 +37,10 @@ from crawler.sites import (
     delete_site,
     get_site,
     list_sites,
+    load_sites,
     public_url,
     record_site_test,
+    save_sites,
     update_site,
 )
 from crawler.store import new_run_dir, runs_dir, write_json
@@ -760,6 +762,138 @@ def _iter_saved_runs() -> list[tuple[float, str, dict[str, Any], str]]:
     return rows
 
 
+def _errors_cleared_path() -> Path:
+    return runs_dir().parent / "errors_cleared.json"
+
+
+def _load_errors_cleared() -> dict[str, float]:
+    path = _errors_cleared_path()
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    rows = payload.get("cleared") if isinstance(payload, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    out: dict[str, float] = {}
+    for key, value in rows.items():
+        try:
+            out[str(key)] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _latest_runs_by_site() -> tuple[
+    dict[str, tuple[float, dict[str, Any], str]],
+    dict[str, tuple[float, dict[str, Any], str]],
+]:
+    latest_by_id: dict[str, tuple[float, dict[str, Any], str]] = {}
+    latest_by_host: dict[str, tuple[float, dict[str, Any], str]] = {}
+    for stamp, file_id, payload, folder in _iter_saved_runs():
+        if file_id and file_id not in latest_by_id:
+            latest_by_id[file_id] = (stamp, payload, folder)
+        host = _site_host(str(payload.get("start_url") or payload.get("url") or ""))
+        if host and host not in latest_by_host:
+            latest_by_host[host] = (stamp, payload, folder)
+    return latest_by_id, latest_by_host
+
+
+def _chosen_run_for_site(
+    site: dict[str, Any],
+    latest_by_id: dict[str, tuple[float, dict[str, Any], str]],
+    latest_by_host: dict[str, tuple[float, dict[str, Any], str]],
+) -> tuple[float, dict[str, Any], str] | None:
+    site_id = str(site.get("id") or "").strip()
+    chosen = latest_by_id.get(site_id)
+    if chosen is not None:
+        return chosen
+    hosts = {
+        _site_host(str(site.get("url") or "")),
+        _site_host(str(site.get("crawl_url") or "")),
+    }
+    hosts.discard("")
+    for host in hosts:
+        if host in latest_by_host:
+            return latest_by_host[host]
+    return None
+
+
+def site_error_entries() -> list[dict[str, Any]]:
+    """Open errors per site: latest-run errors, or the site's last test error.
+
+    Runs older than the site's recorded clear timestamp are skipped, so
+    clearing hides stale errors until the next scan produces new ones.
+    """
+    latest_by_id, latest_by_host = _latest_runs_by_site()
+    cleared = _load_errors_cleared()
+    entries: list[dict[str, Any]] = []
+    for site in sorted(list_sites(), key=lambda item: str(item.get("name") or "").strip().lower()):
+        site_id = str(site.get("id") or "").strip()
+        if not site_id:
+            continue
+        name = str(site.get("name") or site.get("url") or site_id).strip()
+        group = str(site.get("group") or "").strip()
+        chosen = _chosen_run_for_site(site, latest_by_id, latest_by_host)
+        if chosen is not None:
+            stamp, payload, folder = chosen
+            if stamp <= cleared.get(site_id, 0.0):
+                continue
+            for item in _normalize_run_errors(payload.get("errors")):
+                message = str(item.get("message") or "").strip()[:300]
+                if not message:
+                    continue
+                entries.append(
+                    {
+                        "site_id": site_id,
+                        "site": name,
+                        "group": group,
+                        "message": message,
+                        "stage": str(item.get("stage") or "").strip(),
+                        "at": folder,
+                    }
+                )
+            continue
+        message = str(site.get("last_test_error") or "").strip()
+        if message:
+            entries.append(
+                {
+                    "site_id": site_id,
+                    "site": name,
+                    "group": group,
+                    "message": message,
+                    "stage": "last test",
+                    "at": str(site.get("last_test_at") or ""),
+                }
+            )
+    return entries
+
+
+def clear_site_errors(site_ids: list[str]) -> int:
+    all_ids = [str(site.get("id") or "").strip() for site in list_sites()]
+    requested = [site_id for site_id in site_ids if site_id]
+    targets = requested if requested else [site_id for site_id in all_ids if site_id]
+    target_set = set(targets)
+    cleared = _load_errors_cleared()
+    now = time.time()
+    for site_id in target_set:
+        cleared[site_id] = now
+    path = _errors_cleared_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"cleared": cleared}, indent=2), encoding="utf-8")
+    items = load_sites()
+    changed = False
+    for item in items:
+        if str(item.get("id") or "") in target_set and str(item.get("last_test_error") or "").strip():
+            item.pop("last_test_error", None)
+            changed = True
+    if changed:
+        save_sites(items)
+    return len(target_set)
+
+
 def last_run_payload(site: dict[str, Any]) -> dict[str, Any]:
     site_id = str(site.get("id") or "").strip()
     hosts = {
@@ -839,49 +973,28 @@ def last_run_payload(site: dict[str, Any]) -> dict[str, Any]:
 
 
 def catalog_stats_payload() -> dict[str, int]:
-    latest_by_id: dict[str, dict[str, Any]] = {}
-    latest_by_host: dict[str, dict[str, Any]] = {}
-    for _stamp, file_id, payload, _folder in _iter_saved_runs():
-        if file_id and file_id not in latest_by_id:
-            latest_by_id[file_id] = payload
-        host = _site_host(str(payload.get("start_url") or payload.get("url") or ""))
-        if host and host not in latest_by_host:
-            latest_by_host[host] = payload
+    latest_by_id, latest_by_host = _latest_runs_by_site()
     pages = 0
     listings = 0
     mapped = 0
-    errors = 0
     for site in list_sites():
-        site_id = str(site.get("id") or "").strip()
-        chosen = latest_by_id.get(site_id)
-        if chosen is None:
-            hosts = {
-                _site_host(str(site.get("url") or "")),
-                _site_host(str(site.get("crawl_url") or "")),
-            }
-            hosts.discard("")
-            for host in hosts:
-                if host in latest_by_host:
-                    chosen = latest_by_host[host]
-                    break
+        chosen = _chosen_run_for_site(site, latest_by_id, latest_by_host)
         if chosen is None:
             pages += int(site.get("last_test_page_count") or 0)
             listings += int(site.get("last_test_listing_count") or 0)
-            if str(site.get("last_test_error") or "").strip():
-                errors += 1
             continue
-        page_rows = [page for page in (chosen.get("pages") or []) if isinstance(page, dict)]
-        listing_rows = [item for item in (chosen.get("listings") or []) if isinstance(item, dict)]
-        pages += int(chosen.get("page_count") or len(page_rows))
-        listings += int(chosen.get("listing_count") or len(listing_rows))
-        discovered = chosen.get("discovered") or []
+        _stamp, payload, _folder = chosen
+        page_rows = [page for page in (payload.get("pages") or []) if isinstance(page, dict)]
+        listing_rows = [item for item in (payload.get("listings") or []) if isinstance(item, dict)]
+        pages += int(payload.get("page_count") or len(page_rows))
+        listings += int(payload.get("listing_count") or len(listing_rows))
+        discovered = payload.get("discovered") or []
         mapped += len(discovered) if isinstance(discovered, list) else 0
-        errors += len(_normalize_run_errors(chosen.get("errors")))
     return {
         "pages": pages,
         "listings": listings,
         "mapped": mapped,
-        "errors": errors,
+        "errors": len(site_error_entries()),
     }
 
 
@@ -969,6 +1082,20 @@ def mark_listings_synced(payload: dict[str, Any]) -> dict[str, Any]:
     ids = [int(i) for i in (payload.get("ids") or []) if isinstance(i, int)]
     updated = mark_synced(ids)
     return {"ok": True, "updated": updated}
+
+
+@app.get("/api/errors")
+def error_entries() -> dict[str, Any]:
+    entries = site_error_entries()
+    return {"total": len(entries), "entries": entries}
+
+
+@app.post("/api/errors/clear")
+def clear_errors(payload: dict[str, Any] = {}) -> dict[str, Any]:
+    body = payload if isinstance(payload, dict) else {}
+    site_id = str(body.get("site_id") or "").strip()
+    cleared = clear_site_errors([site_id] if site_id else [])
+    return {"ok": True, "cleared": cleared, "total": len(site_error_entries())}
 
 
 @app.get("/api/dashboard")
