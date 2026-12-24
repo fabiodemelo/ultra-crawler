@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import sys
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -16,6 +17,11 @@ from urllib.parse import urlparse
 
 
 def project_root() -> Path:
+    if getattr(sys, "frozen", False):
+        # Bundled .app: keep data outside the bundle so it survives updates.
+        root = Path.home() / "Library" / "Application Support" / "Ultra Web Crawler"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
     cwd = Path.cwd()
     if (cwd / "config" / "sources.yaml").exists():
         return cwd

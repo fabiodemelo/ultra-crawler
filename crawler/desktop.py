@@ -3,14 +3,28 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
+import urllib.request
 import webbrowser
+from pathlib import Path
 
 import uvicorn
 
 from crawler.app import UI_DIR, app
+from crawler.store import project_root
+
+ENGINE_URL = "http://127.0.0.1:3002/health"
+ENGINE_PORT = 3002
+ENGINE_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+)
+ENGINE_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 ICON_PNG = UI_DIR / "icon.png"
 
@@ -180,9 +194,79 @@ def _open_window(url: str) -> None:
     webview.start(_set_dock_icon, debug=False)
 
 
+def _engine_binary() -> Path | None:
+    """Locate firecrawl-local: env override, bundled binary, then repo vendor."""
+    override = os.environ.get("FIRECRAWL_LOCAL_BIN")
+    if override and Path(override).exists():
+        return Path(override)
+    candidates = []
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        candidates.append(
+            base / "vendor" / "firecrawl" / "apps" / "local" / "target" / "release" / "firecrawl-local"
+        )
+    candidates.append(
+        Path(__file__).resolve().parent.parent
+        / "vendor" / "firecrawl" / "apps" / "local" / "target" / "release" / "firecrawl-local"
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _engine_healthy(timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(ENGINE_URL, timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _ensure_engine() -> None:
+    """Start the bundled firecrawl-local engine when nothing answers on 3002.
+
+    Mirrors scripts/start-local.sh. Non-fatal: if the binary is missing the
+    app still runs and the UI reports the engine offline.
+    """
+    if _engine_healthy():
+        return
+    binary = _engine_binary()
+    if binary is None:
+        print("Ultra: firecrawl-local not found; engine offline.", flush=True)
+        return
+    data_dir = project_root() / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log_file = data_dir / "firecrawl-local.log"
+    env = dict(os.environ)
+    env.setdefault("FIRECRAWL_CLOUD", "off")
+    env.setdefault("FIRECRAWL_CHROME_PATH", ENGINE_CHROME)
+    env.setdefault("FIRECRAWL_LOCAL_USER_AGENT", ENGINE_USER_AGENT)
+    print(f"Ultra: starting engine {binary}", flush=True)
+    try:
+        with open(log_file, "ab") as log:
+            subprocess.Popen(
+                [str(binary), "serve", "--host", "127.0.0.1", "--port", str(ENGINE_PORT)],
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+                env=env,
+            )
+    except OSError as exc:
+        print(f"Ultra: engine launch failed: {exc}", flush=True)
+        return
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        if _engine_healthy():
+            return
+        time.sleep(0.5)
+    print("Ultra: engine did not become healthy in time.", flush=True)
+
+
 def run(host: str = "127.0.0.1", port: int = 8765, web: bool = False) -> int:
     if not (UI_DIR / "index.html").exists():
         raise FileNotFoundError(f"desktop UI missing: {UI_DIR}")
+    _ensure_engine()
     port = _free_port(host, port)
     server = _serve(host, port)
     url = f"http://{host}:{port}/"

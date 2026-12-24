@@ -1,0 +1,65 @@
+#!/bin/sh
+# Build, sign, notarize and package "Ultra - Web Crawler" as a .dmg.
+#
+# Usage:
+#   sh scripts/build_dmg.sh
+#
+# Notarization (optional but recommended): set the App Store Connect API
+# issuer UUID and key path, e.g.
+#   ASC_ISSUER=<uuid> sh scripts/build_dmg.sh
+# The key defaults to ~/.appstoreconnect/private_keys/AuthKey_Z3PB956L6L.p8
+# (override with ASC_KEY). When the issuer is missing or notarization fails,
+# the DMG is still produced (un-notarized) so you can ship early.
+set -eu
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+sign_id="${SIGN_ID:-Developer ID Application: Fabio DeMelo (8V6DT796JV)}"
+asc_key="${ASC_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_Z3PB956L6L.p8}"
+asc_key_id="${ASC_KEY_ID:-Z3PB956L6L}"
+asc_issuer="${ASC_ISSUER:-}"
+
+version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -1)"
+[ -n "$version" ] || { echo "no version in pyproject.toml"; exit 1; }
+app="dist/Ultra - Web Crawler.app"
+dmg="dist/Ultra-Web-Crawler-${version}.dmg"
+
+echo "==> version $version"
+
+echo "==> pyinstaller"
+.venv/bin/pyinstaller --noconfirm packaging/ultra.spec > /dev/null
+
+echo "==> codesign ($sign_id)"
+codesign --deep --force --options runtime \
+  --entitlements packaging/entitlements.plist \
+  --sign "$sign_id" "$app"
+codesign --verify --deep --strict "$app"
+
+echo "==> dmg"
+stage="$(mktemp -d)"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+rm -f "$dmg"
+hdiutil create -volname "Ultra - Web Crawler" \
+  -srcfolder "$stage" -ov -format UDZO "$dmg" > /dev/null
+rm -rf "$stage"
+echo "    $dmg ($(du -h "$dmg" | cut -f1))"
+
+if [ -n "$asc_issuer" ] && [ -f "$asc_key" ]; then
+  echo "==> notarize + staple"
+  ditto -x -k "$dmg" "$stage/mnt" 2>/dev/null || mkdir -p "$stage/mnt"
+  zip_out="$stage/zip"
+  ditto -c -k --keepParent "$app" "$zip_out"
+  xcrun notarytool submit "$zip_out" \
+    --key "$asc_key" --key-id "$asc_key_id" --issuer "$asc_issuer" --wait
+  xcrun stapler staple "$app"
+  hdiutil create -volname "Ultra - Web Crawler" \
+    -srcfolder "$stage" -ov -format UDZO "$dmg" > /dev/null
+  rm -rf "$stage"
+  echo "    notarized $dmg"
+else
+  echo "==> skipping notarization (set ASC_ISSUER=<uuid> to notarize)"
+fi
+
+echo "==> done: $dmg"

@@ -18,3 +18,7 @@ data/nopecha-extension/
 storage/
 vendor/firecrawl/
 .DS_Store
+
+dist/*
+build/
+*.spec.bak
