@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import shutil
 import socket
@@ -47,7 +48,7 @@ from crawler.sites import (
     save_sites,
     update_site,
 )
-from crawler.store import new_run_dir, runs_dir, write_json
+from crawler.store import new_run_dir, project_root, runs_dir, write_json
 from crawler.types import create_type, delete_type, get_type, list_types, update_type
 
 FREQUENCY_HOURS = {
@@ -1102,10 +1103,53 @@ def clear_errors(payload: dict[str, Any] = {}) -> dict[str, Any]:
     return {"ok": True, "cleared": cleared, "total": len(site_error_entries())}
 
 
-# ---- Updates (git repo install: check remote, pull, install, restart) ----
+# ---- Updates ----
+# Two install modes:
+#   1. git repo checkout: fetch origin, pull, uv sync, restart.
+#   2. bundled .app (frozen): download the newest GitHub release DMG, swap
+#      the .app bundle in place, restart. Data lives in Application Support
+#      (see crawler.store.project_root), so updates never touch user data.
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO_IS_GIT = (REPO_ROOT / ".git").exists()
+
+GITHUB_RELEASES_API = (
+    "https://api.github.com/repos/fabiodemelo/ultra-crawler/releases/latest"
+)
+
+
+def _frozen_app_path() -> Path | None:
+    """Path of the .app bundle containing the running executable (frozen only)."""
+    if not getattr(sys, "frozen", False):
+        return None
+    path = Path(sys.executable).resolve()
+    for part in (path, *path.parents):
+        if part.suffix == ".app":
+            return part
+    return None
+
+
+def _release_latest() -> dict[str, Any] | None:
+    """Newest GitHub release: version tag and its .dmg asset URL."""
+    try:
+        resp = httpx.get(
+            GITHUB_RELEASES_API,
+            timeout=20,
+            follow_redirects=True,
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    tag = str(data.get("tag_name") or "").lstrip("v")
+    dmg_url = ""
+    for asset in data.get("assets") or []:
+        name = str(asset.get("name") or "")
+        if name.lower().endswith(".dmg"):
+            dmg_url = str(asset.get("browser_download_url") or "")
+            break
+    return {"version": tag, "tag": data.get("tag_name"), "dmg_url": dmg_url}
 
 
 def _git(*args: str, timeout: int = 90) -> subprocess.CompletedProcess:
@@ -1130,7 +1174,18 @@ def _remote_version() -> str:
 @app.get("/api/update/check")
 def update_check() -> dict[str, Any]:
     if not REPO_IS_GIT:
-        return {"ok": True, "repo": False, "available": False, "version": __version__}
+        # Bundled app: compare against the newest GitHub release.
+        release = _release_latest()
+        if not release or not release["version"]:
+            return {"ok": True, "repo": False, "available": False, "version": __version__}
+        return {
+            "ok": True,
+            "repo": True,
+            "mode": "release",
+            "available": release["version"] != __version__,
+            "version": __version__,
+            "remote_version": release["version"],
+        }
     fetch = _git("fetch", "origin", "main", timeout=60)
     if fetch.returncode != 0:
         return {
@@ -1154,10 +1209,106 @@ def update_check() -> dict[str, Any]:
     }
 
 
+def _release_apply() -> dict[str, Any]:
+    """Install the newest release DMG over the running .app bundle."""
+    release = _release_latest()
+    if not release or not release["version"]:
+        raise HTTPException(status_code=500, detail="Could not reach GitHub releases.")
+    if not release["dmg_url"]:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Release {release['tag']} has no .dmg asset.",
+        )
+    work = project_root() / "data" / "updates"
+    work.mkdir(parents=True, exist_ok=True)
+    dmg = work / Path(urlparse(release["dmg_url"]).path).name
+    try:
+        with httpx.stream(
+            "GET", release["dmg_url"], timeout=300, follow_redirects=True
+        ) as resp:
+            resp.raise_for_status()
+            with open(dmg, "wb") as handle:
+                for chunk in resp.iter_bytes():
+                    handle.write(chunk)
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=500, detail=f"DMG download failed: {error}")
+
+    attach = subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-plist", str(dmg)],
+        capture_output=True, text=True, timeout=180,
+    )
+    if attach.returncode != 0:
+        raise HTTPException(
+            status_code=500, detail=f"hdiutil attach failed: {attach.stderr.strip()[:200]}"
+        )
+    mount = ""
+    try:
+        plist = plistlib.loads(attach.stdout.encode("utf-8"))
+        for image in plist.get("images", []):
+            for entity in image.get("system-entities", []):
+                if entity.get("mount-point"):
+                    mount = str(entity["mount-point"])
+    except ValueError:
+        mount = ""
+    if not mount:
+        subprocess.run(["hdiutil", "detach", str(dmg), "-quiet"], capture_output=True)
+        raise HTTPException(status_code=500, detail="DMG mounted but no volume found.")
+    try:
+        src_app = Path(mount) / "Ultra - Web Crawler.app"
+        dest_app = _frozen_app_path()
+        if not src_app.exists():
+            raise HTTPException(status_code=500, detail="DMG has no app bundle inside.")
+        if not dest_app:
+            raise HTTPException(status_code=500, detail="Could not locate the running app.")
+        prev = dest_app.with_name(".Ultra - Web Crawler.previous.app")
+        shutil.rmtree(prev, ignore_errors=True)
+        try:
+            dest_app.rename(prev)
+        except OSError as error:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Cannot update {dest_app.parent} — {error}",
+            )
+        try:
+            copy = subprocess.run(
+                ["ditto", str(src_app), str(dest_app)],
+                capture_output=True, text=True, timeout=300,
+            )
+            if copy.returncode != 0:
+                raise RuntimeError(copy.stderr.strip()[:200])
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            # Roll back to the previous bundle so the app is never left empty.
+            shutil.rmtree(dest_app, ignore_errors=True)
+            prev.rename(dest_app)
+            raise HTTPException(status_code=500, detail=f"Copy failed: {error}")
+        shutil.rmtree(prev, ignore_errors=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", mount, "-quiet"], capture_output=True)
+
+    new_exe = dest_app / "Contents" / "MacOS" / "UltraCrawler"
+
+    def _restart() -> None:
+        try:
+            os.execv(str(new_exe), [str(new_exe), *sys.argv[1:]])
+        except OSError:
+            try:
+                subprocess.Popen(["open", str(dest_app)])
+            except OSError:
+                pass
+
+    threading.Timer(1.5, _restart).start()
+    return {
+        "ok": True,
+        "version": release["version"],
+        "installed": f"Installed {release['tag']} from the GitHub release.",
+        "restarting": True,
+    }
+
+
 @app.post("/api/update/apply")
 def update_apply() -> dict[str, Any]:
     if not REPO_IS_GIT:
-        raise HTTPException(status_code=400, detail="Update needs the git repository install.")
+        return _release_apply()
     pull = _git("pull", "--ff-only", "origin", "main")
     if pull.returncode != 0:
         pull = _git("pull", "--rebase", "origin", "main")

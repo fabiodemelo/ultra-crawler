@@ -7,7 +7,7 @@
 # Notarization (optional but recommended): set the App Store Connect API
 # issuer UUID and key path, e.g.
 #   ASC_ISSUER=<uuid> sh scripts/build_dmg.sh
-# The key defaults to ~/.appstoreconnect/private_keys/AuthKey_Z3PB956L6L.p8
+# The key defaults to ~/.appstoreconnect/private_keys/AuthKey_L7859JY3J8.p8
 # (override with ASC_KEY). When the issuer is missing or notarization fails,
 # the DMG is still produced (un-notarized) so you can ship early.
 set -eu
@@ -18,7 +18,7 @@ cd "$root"
 sign_id="${SIGN_ID:-Developer ID Application: Fabio DeMelo (8V6DT796JV)}"
 asc_key="${ASC_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_L7859JY3J8.p8}"
 asc_key_id="${ASC_KEY_ID:-L7859JY3J8}"
-asc_issuer="${ASC_ISSUER:-}"
+asc_issuer="${ASC_ISSUER:-69a6de8e-ff89-47e3-e053-5b8c7c11a4d1}"
 
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -1)"
 [ -n "$version" ] || { echo "no version in pyproject.toml"; exit 1; }
