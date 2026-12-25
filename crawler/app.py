@@ -420,15 +420,20 @@ def _resolved_crawl_scope(payload: CrawlRequest, source: dict[str, Any]) -> tupl
 
 
 def _run_harvest(payload: CrawlRequest) -> None:
-    config = _config()
-    defaults = config.get("defaults") or {}
-    with state.lock:
-        source = dict(state.source) if state.source else _source_for_crawl(payload)
-        options = dict(state.options)
-    timeout_ms = int(defaults.get("timeout_ms", 60000))
-    client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
-    scope, intent = _resolved_crawl_scope(payload, source)
+    # Every step lives inside the try: this runs on a background thread, and
+    # an exception in setup used to escape past except/finally, killing the
+    # thread silently and leaving state.running stuck True forever (the
+    # "crawler running for 9 hours" hang).
+    source: dict[str, Any] = {}
     try:
+        config = _config()
+        defaults = config.get("defaults") or {}
+        with state.lock:
+            source = dict(state.source) if state.source else _source_for_crawl(payload)
+            options = dict(state.options)
+        timeout_ms = int(defaults.get("timeout_ms", 60000))
+        client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
+        scope, intent = _resolved_crawl_scope(payload, source)
         result = harvest_source(
             client,
             source,

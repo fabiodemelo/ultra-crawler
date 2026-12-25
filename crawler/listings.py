@@ -1036,11 +1036,12 @@ def harvest_source(
         if wall_retries <= 0:
             return False
         wall_retries -= 1
+        prefix = "Bypass: " if bypass else ""
         emit(
             {
                 "type": "log",
                 "level": "warn",
-                "message": f"Bypass: bot check cool-down, waiting {BYPASS_WALL_COOLDOWN_SECONDS}s before one retry",
+                "message": f"{prefix}Bot check cool-down, waiting {BYPASS_WALL_COOLDOWN_SECONDS}s before one retry",
             }
         )
         deadline = time.time() + BYPASS_WALL_COOLDOWN_SECONDS
@@ -1320,7 +1321,8 @@ def harvest_source(
         except CrawlStopped:
             raise
         except Exception as exc:  # noqa: BLE001
-            soft_warn(f"Bypass: sitemap lookup failed: {exc}")
+            prefix = "Bypass: " if bypass else ""
+            soft_warn(f"{prefix}Sitemap lookup failed: {exc}")
             sitemap_hits = []
         if sitemap_hits:
             known = {crawled_key(item) for item in mapped_urls}
