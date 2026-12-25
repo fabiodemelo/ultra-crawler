@@ -8,7 +8,7 @@ defined('ULTRACRAWLER_API') || exit;
 const MAIL_FROM = 'Ultra - Web Crawler <noreply@demelos.com>';
 const MAIL_ENVELOPE_FROM = 'noreply@demelos.com';
 const MAIL_LOGO = 'https://www.demelos.com/tools/ultracrawler/email-logo.png';
-const MAIL_SUPPORT = 'support@demelos.com';
+const MAIL_SUPPORT = 'info@demelos.com';
 const MAIL_P = 'margin:0 0 14px;font-size:15px;line-height:1.6;color:#14112b;';
 const MAIL_MUTED = 'margin:10px 0 0;text-align:center;font-size:13px;line-height:1.5;color:#6f6a86;';
 

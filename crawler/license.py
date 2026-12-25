@@ -39,6 +39,7 @@ LICENSE_MAX_ACTIVATIONS = 5
 CLOCK_SLACK_S = 86_400
 DEFAULT_GRACE_S = 5 * 86_400
 DEFAULT_RECHECK_S = 15 * 86_400
+WEEKLY_S = 7 * 86_400  # re-validate with the server weekly while the app runs
 
 # The license server's signing key (GET /admin/api/license/v1/pubkey), and its id.
 PUBLIC_KEY_B64 = "sYSd4nI9d+Xn8dEc0fuX3uxWa6n2W2KiV7mwG6asra8="
@@ -114,16 +115,16 @@ def refusal(payload: dict[str, Any]) -> str:
     if status == "product_mismatch":
         return "That key is for a different demelos product, not Ultra - Web Crawler."
     if status in ("revoked", "suspended"):
-        return "This license is turned off. Contact support@demelos.com."
+        return "This license is turned off. Contact info@demelos.com."
     if status == "expired":
         return "This license has expired. Get a new one with your email address."
     if status == "deactivated":
-        return "This Mac was removed from the license. Contact support@demelos.com."
+        return "This Mac was removed from the license. Contact info@demelos.com."
     if status == "activation_limit":
         limit = payload.get("max_activations") or LICENSE_MAX_ACTIVATIONS
         return (
             f"This license is already used on {limit} Macs. "
-            "Contact support@demelos.com to move it to this one."
+            "Contact info@demelos.com to move it to this one."
         )
     return f"The license server refused the key ({status})."
 
@@ -262,6 +263,9 @@ def _load() -> dict[str, Any] | None:
         "payload": raw.get("payload") if isinstance(raw.get("payload"), str) else "",
         "signature": raw.get("signature") if isinstance(raw.get("signature"), str) else "",
         "seen_max": raw.get("seen_max") if isinstance(raw.get("seen_max"), (int, float)) else 0,
+        "last_online_check": (
+            raw.get("last_online_check") if isinstance(raw.get("last_online_check"), (int, float)) else 0
+        ),
     }
 
 
@@ -364,6 +368,7 @@ def _activate(key: str, email: str | None = None) -> dict[str, Any]:
         "payload": raw,
         "signature": signature,
         "seen_max": _now(),
+        "last_online_check": _now(),
     }
     _save(stored)
     return _licensed(stored)
@@ -391,6 +396,7 @@ def license_status() -> dict[str, Any]:
             "payload": raw,
             "signature": signature,
             "seen_max": max(_now(), int(stored.get("seen_max") or 0)),
+            "last_online_check": _now(),
         }
         _save(stored)
         return _licensed(stored)
@@ -399,6 +405,37 @@ def license_status() -> dict[str, Any]:
         assert payload is not None
         return {"state": "invalid", "message": refusal(payload)}
     return _licensed(stored) if fresh == "stale" else {"state": "offline", "message": OFFLINE_MESSAGE}
+
+
+def weekly_revalidate(force: bool = False) -> dict[str, Any] | None:
+    """Re-check with the server once a week while the app runs.
+
+    Returns None when no check is due (or the server couldn't be reached, so
+    the saved answer stands). Otherwise the same shape license_status()
+    returns — including {"state": "invalid"} once the license stops being
+    active, which clears the saved key so the app asks for a new one.
+    """
+    stored = _load()
+    if not stored:
+        return None
+    if not force and _now() - int(stored.get("last_online_check") or 0) < WEEKLY_S:
+        return None
+    kind, payload, raw, signature = _check_online(stored["license_key"])
+    if kind == "unreachable":
+        return None  # keep the saved answer; the next pass tries again.
+    if payload is not None and payload.get("status") == "valid":
+        stored = {
+            **stored,
+            "payload": raw,
+            "signature": signature,
+            "seen_max": max(_now(), int(stored.get("seen_max") or 0)),
+            "last_online_check": _now(),
+        }
+        _save(stored)
+        return _licensed(stored)
+    _forget()
+    assert payload is not None
+    return {"state": "invalid", "message": refusal(payload)}
 
 
 def licensed_offline() -> bool:

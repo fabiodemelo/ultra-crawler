@@ -3661,9 +3661,33 @@ async function bootLicense() {
   }
   if (status.state === "licensed") {
     licenseEls.gate.classList.add("hidden");
+    scheduleLicenseHeartbeat();
     return;
   }
   licenseShow(status.message || "");
+}
+
+// The app re-validates the license weekly on the server side. This hourly
+// heartbeat picks up an invalid result mid-session and shows the gate again.
+let licenseHeartbeat = false;
+function scheduleLicenseHeartbeat() {
+  if (licenseHeartbeat) return;
+  licenseHeartbeat = true;
+  setTimeout(checkLicenseHeartbeat, 3600 * 1000);
+}
+
+async function checkLicenseHeartbeat() {
+  try {
+    const status = await fetch("/api/license").then((response) => response.json());
+    if (status.state !== "licensed") {
+      licenseHeartbeat = false;
+      licenseShow(status.message || "");
+      return;
+    }
+  } catch {
+    // Offline heartbeat; the next pass tries again.
+  }
+  setTimeout(checkLicenseHeartbeat, 3600 * 1000);
 }
 
 licenseEls.form.addEventListener("submit", submitLicense);

@@ -127,7 +127,7 @@ function license_for(string $email): string
     foreach ($licenses as $l) {
         if (in_array($l['status'] ?? '', ['revoked', 'suspended'], true)) {
             throw new HttpError(403, 'license_blocked',
-                'The Ultra Crawler license for this email is turned off. Contact support@demelos.com.');
+                'The Ultra Crawler license for this email is turned off. Contact info@demelos.com.');
         }
     }
     $issued = dmadmin('POST', 'license-intake/orders', [

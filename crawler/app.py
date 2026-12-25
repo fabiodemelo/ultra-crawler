@@ -550,10 +550,27 @@ def _scheduler_loop() -> None:
                     state.next_run = time.time() + 60
 
 
+def _license_revalidate_loop() -> None:
+    """Weekly license re-check: shortly after startup (in case the last
+    check is overdue), then every 6 hours the revalidate call decides if a
+    7-day check is due."""
+    delay = 60.0
+    while True:
+        time.sleep(delay)
+        delay = 6 * 3600
+        try:
+            from crawler import license as lic
+
+            lic.weekly_revalidate()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @app.on_event("startup")
 async def _remember_loop() -> None:
     state.loop = asyncio.get_running_loop()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
+    threading.Thread(target=_license_revalidate_loop, daemon=True).start()
     try:
         from crawler.index import sync_new_runs
 
