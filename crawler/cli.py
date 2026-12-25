@@ -24,7 +24,17 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-DEFAULT_SOURCES = project_root() / "config" / "sources.yaml"
+BUNDLED_SOURCES = Path(__file__).resolve().parent / "config" / "sources.yaml"
+
+
+def _default_sources_path() -> Path:
+    root_config = project_root() / "config" / "sources.yaml"
+    if root_config.exists():
+        return root_config
+    return BUNDLED_SOURCES
+
+
+DEFAULT_SOURCES = _default_sources_path()
 
 
 def _doc_to_dict(doc: Any) -> dict[str, Any]:
@@ -145,6 +155,8 @@ def cmd_crawl(args: argparse.Namespace) -> int:
 
 
 def _load_sources(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     if payload is None:
         return {}

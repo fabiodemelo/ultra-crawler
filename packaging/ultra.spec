@@ -14,6 +14,10 @@ datas = [
         os.path.join("crawler", "desktop_ui"),
     ),
     (
+        str(root / "config" / "sources.yaml"),
+        os.path.join("crawler", "config"),
+    ),
+    (
         str(root / "vendor" / "firecrawl" / "apps" / "local" / "target" / "release" / "firecrawl-local"),
         os.path.join("vendor", "firecrawl", "apps", "local", "target", "release"),
     ),

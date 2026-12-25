@@ -260,6 +260,25 @@ def _seed_sites() -> list[dict[str, Any]]:
                 site_id=str(source.get("id") or ""),
             )
         )
+    return _attach_example_groups(items)
+
+
+def _attach_example_groups(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fresh install: file real-estate examples (e.g. Zillow) under a
+    "Listings" group so the app has ready-to-test content out of the box."""
+    examples = [site for site in items if "real-estate" in (site.get("kinds") or [])]
+    if not examples:
+        return items
+    from crawler.groups import create_group, get_group
+
+    if not get_group("listings"):
+        try:
+            create_group({"name": "Listings", "id": "listings"})
+        except ValueError:
+            return items
+    if get_group("listings"):
+        for site in examples:
+            site["group"] = "listings"
     return items
 
 
