@@ -16,8 +16,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 sign_id="${SIGN_ID:-Developer ID Application: Fabio DeMelo (8V6DT796JV)}"
-asc_key="${ASC_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_Z3PB956L6L.p8}"
-asc_key_id="${ASC_KEY_ID:-Z3PB956L6L}"
+asc_key="${ASC_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_L7859JY3J8.p8}"
+asc_key_id="${ASC_KEY_ID:-L7859JY3J8}"
 asc_issuer="${ASC_ISSUER:-}"
 
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -1)"
@@ -48,12 +48,14 @@ echo "    $dmg ($(du -h "$dmg" | cut -f1))"
 
 if [ -n "$asc_issuer" ] && [ -f "$asc_key" ]; then
   echo "==> notarize + staple"
-  ditto -x -k "$dmg" "$stage/mnt" 2>/dev/null || mkdir -p "$stage/mnt"
   zip_out="$stage/zip"
   ditto -c -k --keepParent "$app" "$zip_out"
   xcrun notarytool submit "$zip_out" \
     --key "$asc_key" --key-id "$asc_key_id" --issuer "$asc_issuer" --wait
   xcrun stapler staple "$app"
+  # re-stage with the stapled app so the DMG contains it
+  rm -rf "$stage/Ultra - Web Crawler.app"
+  cp -R "$app" "$stage/"
   hdiutil create -volname "Ultra - Web Crawler" \
     -srcfolder "$stage" -ov -format UDZO "$dmg" > /dev/null
   rm -rf "$stage"

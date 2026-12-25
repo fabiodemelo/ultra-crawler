@@ -22,7 +22,7 @@ sh scripts/build_dmg.sh              # build + sign (+ notarize if ASC_ISSUER se
 | Entitlements | `packaging/entitlements.plist` (allow-jit, unsigned-exec-memory, no library validation) |
 | App Store Connect API key (current) | `~/.appstoreconnect/private_keys/AuthKey_L7859JY3J8.p8` (key ID `L7859JY3J8`, generated 2026-12-24, downloaded from ~/Downloads) |
 | Older keys (return 401) | `AuthKey_Z3PB956L6L.p8`, `~/github/.keys/ourkle/AuthKey_XM3R92QYH6.p8` |
-| **Issuer ID** | **MISSING** — needed for notarization. Get it from App Store Connect → Users and Access → Integrations → Team Keys (UUID at top of page). All three API keys returned 401 with valid tokens; with the issuer, try `ASC_ISSUER=<uuid> sh scripts/build_dmg.sh` first, and if the key still 401s, an app-specific password (apple-id method) is the fallback. |
+| Issuer ID | `69a6de8e-ff89-47e3-e053-5b8c7c11a4d1` (App Store Connect → Users and Access → Integrations → Team Keys). Notarization WORKS with key `L7859JY3J8` + this issuer (v1.74 first notarized build, 2026-12-24). Note: the ASC REST API still 401s with this key even though notarytool accepts it — ignore that, notarytool is all we need. |
 
 ## Frozen-app notes
 
