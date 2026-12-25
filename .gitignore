@@ -22,3 +22,7 @@ vendor/firecrawl/
 dist/*
 build/
 *.spec.bak
+
+# sqlite sidecars churn every run
+data/index.sqlite3-shm
+data/index.sqlite3-wal

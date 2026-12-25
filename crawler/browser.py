@@ -32,6 +32,18 @@ CHALLENGE_WAIT_SECONDS = 8.0
 POLL_INTERVAL = 1.0
 BODY_TEXT_LIMIT = 60_000
 
+# Lazy-loaded grids (Zillow search cards and friends) only render their
+# content once the user scrolls near it. Scrolling the page in steps before
+# capture forces those cards into the DOM so photos and links are present.
+LAZY_SCROLL_STEPS = 8
+LAZY_SCROLL_PAUSE = 0.3
+
+JS_SCROLL_STEP = """() => {
+  const step = Math.max(window.innerHeight, 400);
+  window.scrollBy(0, step);
+  return document.body ? document.body.scrollHeight : 0;
+}"""
+
 JS_ANCHORS = """() => Array.from(document.querySelectorAll("a[href], img[src]"))
   .map((el) => ({
     href: el.href || el.src || "",
@@ -56,6 +68,19 @@ def _looks_like_challenge(text: str) -> bool:
     return any(marker in lowered for marker in CHALLENGE_WORDS)
 
 
+def _scroll_to_load_lazy(page: Any) -> None:
+    """Scroll down the page in steps so lazy-loaded content renders."""
+    try:
+        for _ in range(LAZY_SCROLL_STEPS):
+            page.evaluate(JS_SCROLL_STEP)
+            time.sleep(LAZY_SCROLL_PAUSE)
+        page.evaluate("() => window.scrollTo(0, 0)")
+        time.sleep(LAZY_SCROLL_PAUSE)
+    except Exception:
+        # Scrolling is best-effort; a stuck page still gets captured.
+        pass
+
+
 def _to_markdown(body_text: str, anchors: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for anchor in anchors:
@@ -73,13 +98,18 @@ def _to_markdown(body_text: str, anchors: list[dict[str, Any]]) -> str:
 
 
 class StealthBrowser:
-    """Lazily launched CloakBrowser with the NopeCHA CAPTCHA extension."""
+    """Lazily launched CloakBrowser with the NopeCHA CAPTCHA extension.
+
+    Falls back to plain Playwright Chromium when CloakBrowser has no license
+    key, so Bypass mode still works (just with weaker stealth).
+    """
 
     def __init__(self, headless: bool = True) -> None:
         self._headless = headless
         self._lock = threading.Lock()
         self._browser: Any = None
         self._page: Any = None
+        self._playwright: Any = None
         self.failed = False
         self.error = ""
 
@@ -98,19 +128,40 @@ class StealthBrowser:
             if self.failed:
                 return False
             try:
-                from cloakbrowser import launch
-
-                extension_paths = None
-                if NOPECHA_MANIFEST.exists():
-                    extension_paths = [str(NOPECHA_MANIFEST.parent)]
-                self._browser = launch(headless=self._headless, extension_paths=extension_paths)
+                self._browser = self._launch_cloak()
                 self._page = self._browser.new_page()
                 atexit.register(self.close)
                 return True
-            except Exception as exc:
-                self.failed = True
-                self.error = f"stealth browser failed to launch: {exc}"
-                return False
+            except Exception as cloak_exc:
+                try:
+                    self._browser = self._launch_playwright()
+                    self._page = self._browser.new_page()
+                    atexit.register(self.close)
+                    self.error = f"{self.error} (using Playwright Chromium: {cloak_exc})"
+                    return True
+                except Exception as exc:
+                    self.failed = True
+                    self.error = f"stealth browser failed to launch: {exc}"
+                    return False
+
+    def _launch_cloak(self) -> Any:
+        from cloakbrowser import launch
+
+        extension_paths = None
+        if NOPECHA_MANIFEST.exists():
+            extension_paths = [str(NOPECHA_MANIFEST.parent)]
+        return launch(headless=self._headless, extension_paths=extension_paths)
+
+    def _launch_playwright(self) -> Any:
+        """License-free fallback: plain Chromium via Playwright."""
+        from playwright.sync_api import sync_playwright
+
+        playwright = sync_playwright().start()
+        self._playwright = playwright
+        return playwright.chromium.launch(
+            headless=self._headless,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
 
     def scrape(self, url: str, timeout_ms: int = 30_000) -> dict[str, Any]:
         """Render one page and return a Firecrawl-shaped document."""
@@ -127,6 +178,7 @@ class StealthBrowser:
                 if not _looks_like_challenge(body) or time.monotonic() >= deadline:
                     break
                 time.sleep(POLL_INTERVAL)
+            _scroll_to_load_lazy(page)
             title = str(page.title() or "")
             html = str(page.content() or "")
             anchors = list(page.evaluate(JS_ANCHORS) or [])
@@ -149,9 +201,16 @@ class StealthBrowser:
             browser = self._browser
             self._browser = None
             self._page = None
+            playwright = self._playwright
+            self._playwright = None
         if browser is not None:
             try:
                 browser.close()
+            except Exception:
+                pass
+        if playwright is not None:
+            try:
+                playwright.stop()
             except Exception:
                 pass
 

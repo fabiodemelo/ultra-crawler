@@ -1137,6 +1137,14 @@ def harvest_source(
         "formats": scrape_formats,
         "timeout": timeout_ms,
     }
+    # Lazy-loaded grids (Zillow's listing cards and friends) only render their
+    # photos and links once the page is scrolled. Scroll down a few viewports
+    # before capture so the card blocks exist in the markdown. A site can
+    # override by setting its own `actions` in its crawl config.
+    actions = source.get("actions") or defaults.get("actions")
+    if actions is None:
+        actions = [{"type": "scroll", "direction": "down", "pause": 0.5} for _ in range(4)]
+    scrape_kwargs["actions"] = actions
     wait_for = source.get("wait_for") or defaults.get("wait_for")
     if wait_for:
         scrape_kwargs["wait_for"] = wait_for
