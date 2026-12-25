@@ -3515,3 +3515,157 @@ if (errorsEls.clearAll) errorsEls.clearAll.addEventListener("click", () => clear
 
 connectEvents();
 els.urlInput.focus();
+
+// ---- License gate (free license from demelos.com, like mobileSpace) ----
+const licenseEls = {
+  gate: document.getElementById("licenseGate"),
+  form: document.getElementById("licenseForm"),
+  title: document.getElementById("licenseTitle"),
+  sub: document.getElementById("licenseSub"),
+  keyInput: document.getElementById("licenseKeyInput"),
+  emailInput: document.getElementById("licenseEmailInput"),
+  codeInput: document.getElementById("licenseCodeInput"),
+  submit: document.getElementById("licenseSubmit"),
+  error: document.getElementById("licenseError"),
+  links: document.getElementById("licenseLinks"),
+  pageLink: document.getElementById("licensePageLink"),
+};
+const licenseUi = { step: "key", email: "", busy: false };
+
+function licenseCopy(step) {
+  if (step === "email")
+    return [
+      "Get your free license",
+      "Enter your email and we'll send a 6-digit code. Once it's verified, we email your license key.",
+    ];
+  if (step === "code")
+    return [
+      "Check your email",
+      `We sent a 6-digit code to ${licenseUi.email}. It expires in 30 minutes.`,
+    ];
+  return [
+    "Enter your license key",
+    "Ultra - Web Crawler needs its free license to open. Your key is in the email we sent after you verified your address.",
+  ];
+}
+
+function licenseLink(label, onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "license-link";
+  button.textContent = label;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function licenseStep(step, message) {
+  licenseUi.step = step;
+  const [title, sub] = licenseCopy(step);
+  licenseEls.title.textContent = title;
+  licenseEls.sub.textContent = sub;
+  licenseEls.keyInput.classList.toggle("hidden", step !== "key");
+  licenseEls.emailInput.classList.toggle("hidden", step !== "email");
+  licenseEls.codeInput.classList.toggle("hidden", step !== "code");
+  licenseEls.error.classList.add("hidden");
+  if (message) {
+    licenseEls.error.textContent = message;
+    licenseEls.error.classList.remove("hidden");
+  }
+  licenseEls.links.replaceChildren();
+  if (step === "key") {
+    licenseEls.links.append(licenseLink("No key yet? Get one free with your email", () => licenseStep("email")));
+  } else if (step === "email") {
+    licenseEls.links.append(licenseLink("I have a license key", () => licenseStep("key")));
+  } else {
+    licenseEls.links.append(licenseLink("Send a new code", () => sendLicenseCode()));
+    licenseEls.links.append(licenseLink("Use a different email", () => licenseStep("email")));
+  }
+  licenseEls.submit.textContent = step === "email" ? "Email me a code" : "Activate";
+  const active = step === "key" ? licenseEls.keyInput : step === "email" ? licenseEls.emailInput : licenseEls.codeInput;
+  active.focus();
+}
+
+function licenseShow(message) {
+  licenseEls.gate.classList.remove("hidden");
+  licenseStep(licenseUi.step, message);
+}
+
+async function licensePost(pathName, body) {
+  const response = await fetch(`/api/license/${pathName}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(errorDetail(payload, "demelos.com had a problem. Try again."));
+  return payload;
+}
+
+async function sendLicenseCode() {
+  licenseUi.busy = true;
+  licenseEls.submit.disabled = true;
+  licenseEls.error.classList.add("hidden");
+  try {
+    await licensePost("start", { email: licenseEls.emailInput.value.trim() });
+    licenseUi.email = licenseEls.emailInput.value.trim();
+    licenseEls.codeInput.value = "";
+    licenseStep("code");
+  } catch (error) {
+    licenseEls.error.textContent = error.message;
+    licenseEls.error.classList.remove("hidden");
+  } finally {
+    licenseUi.busy = false;
+    licenseEls.submit.disabled = false;
+  }
+}
+
+async function submitLicense(event) {
+  event.preventDefault();
+  if (licenseUi.busy) return;
+  licenseUi.busy = true;
+  licenseEls.submit.disabled = true;
+  licenseEls.error.classList.add("hidden");
+  try {
+    if (licenseUi.step === "email") {
+      await sendLicenseCode();
+      return;
+    }
+    let status;
+    if (licenseUi.step === "code") {
+      status = await licensePost("finish", { email: licenseUi.email, code: licenseEls.codeInput.value.trim() });
+    } else {
+      status = await licensePost("activate", { key: licenseEls.keyInput.value.trim() });
+    }
+    if (status.state === "licensed") {
+      licenseEls.gate.classList.add("hidden");
+      return;
+    }
+    licenseStep(licenseUi.step, status.message || "");
+  } catch (error) {
+    licenseEls.error.textContent = error.message;
+    licenseEls.error.classList.remove("hidden");
+  } finally {
+    licenseUi.busy = false;
+    licenseEls.submit.disabled = false;
+  }
+}
+
+async function bootLicense() {
+  let status;
+  try {
+    status = await fetch("/api/license").then((response) => response.json());
+  } catch {
+    // Server still booting; try again shortly.
+    setTimeout(bootLicense, 1500);
+    return;
+  }
+  if (status.state === "licensed") {
+    licenseEls.gate.classList.add("hidden");
+    return;
+  }
+  licenseShow(status.message || "");
+}
+
+licenseEls.form.addEventListener("submit", submitLicense);
+licenseEls.pageLink.addEventListener("click", () => window.open("https://www.demelos.com/tools/ultracrawler/", "_blank", "noopener"));
+bootLicense();

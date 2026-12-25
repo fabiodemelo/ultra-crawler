@@ -601,6 +601,52 @@
         </span>
       </footer>
     </div>
+
+    <div class="license-gate hidden" id="licenseGate">
+      <form class="license-card" id="licenseForm" novalidate>
+        <div class="license-head">
+          <span class="glyph license-glyph" aria-hidden="true"></span>
+          <h1 id="licenseTitle">Enter your license key</h1>
+          <p id="licenseSub">
+            Ultra - Web Crawler needs its free license to open. Your key is in the email we sent after you
+            verified your address.
+          </p>
+        </div>
+        <input
+          class="license-input mono"
+          id="licenseKeyInput"
+          placeholder="DM-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+          aria-label="License key"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <input
+          class="license-input hidden"
+          id="licenseEmailInput"
+          type="email"
+          placeholder="you@example.com"
+          aria-label="Email"
+          autocomplete="email"
+        />
+        <input
+          class="license-input code hidden"
+          id="licenseCodeInput"
+          inputmode="numeric"
+          placeholder="000000"
+          aria-label="6-digit code"
+          maxlength="7"
+          autocomplete="one-time-code"
+        />
+        <button type="submit" class="license-submit" id="licenseSubmit">Activate</button>
+        <p class="license-error hidden" id="licenseError" role="alert"></p>
+        <div class="license-links" id="licenseLinks"></div>
+        <p class="license-note">
+          Free from
+          <button type="button" class="license-link" id="licensePageLink">demelos.com</button>.
+          We only use your email for your license.
+        </p>
+      </form>
+    </div>
     <script src="/ui/radar.js?v=radar5"></script>
     <script src="/ui/app.js?v=1.75"></script>
   </body>

@@ -1357,6 +1357,62 @@ def current_state() -> dict[str, Any]:
     return state.snapshot()
 
 
+# ---------------------------------------------------------------- license
+
+
+class LicenseEmailRequest(BaseModel):
+    email: str = ""
+
+
+class LicenseCodeRequest(BaseModel):
+    email: str = ""
+    code: str = ""
+
+
+class LicenseKeyRequest(BaseModel):
+    key: str = ""
+
+
+@app.get("/api/license")
+def license_get() -> dict[str, Any]:
+    from crawler import license as lic
+
+    return lic.license_status()
+
+
+@app.post("/api/license/start")
+def license_start(payload: LicenseEmailRequest) -> dict[str, Any]:
+    from crawler import license as lic
+
+    try:
+        lic.request_code(payload.email)
+    except lic.LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.post("/api/license/finish")
+def license_finish(payload: LicenseCodeRequest) -> dict[str, Any]:
+    from crawler import license as lic
+
+    try:
+        status = lic.verify_code(payload.email, payload.code)
+    except lic.LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return status
+
+
+@app.post("/api/license/activate")
+def license_activate(payload: LicenseKeyRequest) -> dict[str, Any]:
+    from crawler import license as lic
+
+    try:
+        status = lic.activate_key(payload.key)
+    except lic.LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return status
+
+
 class OpenRequest(BaseModel):
     url: str
 
