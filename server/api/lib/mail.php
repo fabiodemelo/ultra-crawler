@@ -5,7 +5,7 @@
 declare(strict_types=1);
 defined('ULTRACRAWLER_API') || exit;
 
-const MAIL_FROM = 'Ultra Crawler <noreply@demelos.com>';
+const MAIL_FROM = 'Ultra - Web Crawler <noreply@demelos.com>';
 const MAIL_ENVELOPE_FROM = 'noreply@demelos.com';
 const MAIL_LOGO = 'https://www.demelos.com/tools/ultracrawler/email-logo.png';
 const MAIL_SUPPORT = 'support@demelos.com';
@@ -82,15 +82,15 @@ function email_frame(string $content): string
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
             <tr>
               <td style="vertical-align:middle;padding-right:10px;">
-                <img src="$logo" width="34" height="34" alt="Ultra Crawler" style="display:block;border:0;border-radius:8px;">
+                <img src="$logo" width="34" height="34" alt="Ultra - Web Crawler" style="display:block;border:0;border-radius:8px;">
               </td>
-              <td style="vertical-align:middle;font-size:19px;font-weight:700;letter-spacing:-0.01em;color:#14112b;">Ultra Crawler</td>
+              <td style="vertical-align:middle;font-size:19px;font-weight:700;letter-spacing:-0.01em;color:#14112b;">Ultra - Web Crawler</td>
             </tr>
           </table>
           $content
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:28px 0 0;border-top:1px solid #e9e6f3;">
             <tr><td style="padding-top:16px;font-size:12px;line-height:1.6;color:#6f6a86;">
-              Your phone apps, on your Mac.<br>
+              Crawl any site. Get every listing.<br>
               &copy; $year demelos LLC &middot;
               <a href="$page" style="color:#6f6a86;">demelos.com/tools/ultracrawler</a> &middot;
               <a href="mailto:$support" style="color:#6f6a86;">$support</a>
@@ -109,8 +109,8 @@ HTML;
 function email_box(string $value, bool $long = false): string
 {
     $size = $long ? 'font-size:19px;letter-spacing:0.06em;' : 'font-size:30px;letter-spacing:0.32em;';
-    return '<div style="margin:24px 0 4px;padding:18px 20px;background:#efebff;border:1px solid #d8cffc;border-radius:10px;'
-        . "font-family:'SF Mono',Menlo,Consolas,monospace;font-weight:700;{$size}text-align:center;color:#3b2a99;word-break:break-all;\">"
+    return '<div style="margin:24px 0 4px;padding:18px 20px;background:#fef4e8;border:1px solid #f6d9b4;border-radius:10px;'
+        . "font-family:'SF Mono',Menlo,Consolas,monospace;font-weight:700;{$size}text-align:center;color:#9a5400;word-break:break-all;\">"
         . h($value) . '</div>';
 }
 
@@ -127,31 +127,31 @@ function mail_license_code(string $to, string $code): void
 {
     $html = email_frame(
         '<h1 style="margin:0 0 12px;font-size:22px;font-weight:700;">Your verification code</h1>'
-        . '<p style="' . MAIL_P . '">Enter this code on the Ultra Crawler page or in the app to verify your email:</p>'
+        . '<p style="' . MAIL_P . '">Enter this code on the Ultra - Web Crawler page or in the app to verify your email:</p>'
         . email_box($code)
         . '<p style="' . MAIL_MUTED . '">This code expires in 30 minutes. Didn&rsquo;t ask for it? Ignore this email.</p>'
     );
-    $text = "Your Ultra Crawler verification code is $code\n\n"
-        . "Enter it on the Ultra Crawler page or in the app to verify your email. It expires in 30 minutes.\n\n"
+    $text = "Your Ultra - Web Crawler verification code is $code\n\n"
+        . "Enter it on the Ultra - Web Crawler page or in the app to verify your email. It expires in 30 minutes.\n\n"
         . "Didn't ask for it? Ignore this email.\n";
-    queue_mail($to, "$code is your Ultra Crawler verification code", $text, $html);
+    queue_mail($to, "$code is your Ultra - Web Crawler verification code", $text, $html);
 }
 
 function mail_license_key(string $to, string $key): void
 {
     $macs = LICENSE_MAX_ACTIVATIONS;
     $html = email_frame(
-        '<h1 style="margin:0 0 12px;font-size:22px;font-weight:700;">Your free Ultra Crawler license</h1>'
-        . '<p style="' . MAIL_P . '">Your email is verified. Ultra Crawler asks for this key the first time it opens:</p>'
+        '<h1 style="margin:0 0 12px;font-size:22px;font-weight:700;">Your free Ultra - Web Crawler license</h1>'
+        . '<p style="' . MAIL_P . '">Your email is verified. Ultra - Web Crawler asks for this key the first time it opens:</p>'
         . email_box($key, true)
         . "<p style=\"" . MAIL_MUTED . "\">One license covers up to $macs Macs.</p>"
-        . email_button('Download Ultra Crawler', ULTRACRAWLER_PAGE)
-        . '<p style="' . MAIL_MUTED . '">Keep this email. Lost the key? Verify your email again on the Ultra Crawler page and we&rsquo;ll send the same one.</p>'
+        . email_button('Download Ultra - Web Crawler', ULTRACRAWLER_PAGE)
+        . '<p style="' . MAIL_MUTED . '">Keep this email. Lost the key? Verify your email again on the Ultra - Web Crawler page and we&rsquo;ll send the same one.</p>'
     );
-    $text = "Your email is verified. Your free Ultra Crawler license key:\n\n"
+    $text = "Your email is verified. Your free Ultra - Web Crawler license key:\n\n"
         . "    $key\n\n"
-        . "Ultra Crawler asks for it the first time it opens. One license covers up to $macs Macs.\n\n"
-        . "Download Ultra Crawler: " . ULTRACRAWLER_PAGE . "\n\n"
-        . "Keep this email. Lost the key? Verify your email again on the Ultra Crawler page and we'll send the same one.\n";
-    queue_mail($to, 'Your Ultra Crawler license key', $text, $html);
+        . "Ultra - Web Crawler asks for it the first time it opens. One license covers up to $macs Macs.\n\n"
+        . "Download Ultra - Web Crawler: " . ULTRACRAWLER_PAGE . "\n\n"
+        . "Keep this email. Lost the key? Verify your email again on the Ultra - Web Crawler page and we'll send the same one.\n";
+    queue_mail($to, 'Your Ultra - Web Crawler license key', $text, $html);
 }
