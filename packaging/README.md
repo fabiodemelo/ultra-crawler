@@ -3,14 +3,31 @@
 ## Build a release DMG
 
 ```sh
-sh scripts/build_dmg.sh              # build + sign (+ notarize if ASC_ISSUER set)
+sh scripts/build_dmg.sh              # build + sign + notarize + staple
 ```
+
+- `build_dmg.sh` now defaults to the working key (`L7859JY3J8`) and issuer
+  (`69a6de8e-…`); override with `ASC_KEY` / `ASC_ISSUER` if ever needed.
+- After a successful build, always `gh release create` the DMG — the bundled
+  app's self-update reads `releases/latest` (since v1.75) and needs the
+  release + `.dmg` asset to exist.
 
 - Version comes from `pyproject.toml`. Output: `dist/Ultra-Web-Crawler-<version>.dmg`.
 - DMGs are >100MB so they go to **GitHub Releases**, not the git tree
   (`.gitignore` excludes `dist/*`; force-add only if ever needed).
 - Release command pattern:
   `gh release create v<version> dist/Ultra-Web-Crawler-<version>.dmg --title "Ultra Web Crawler v<version>" --notes "..."`
+
+## Self-update (bundled app, v1.75+)
+
+- `GET /api/update/check` in a frozen build queries GitHub `releases/latest`;
+  `POST /api/update/apply` downloads the DMG, `hdiutil attach`es it, swaps the
+  running `.app` in place with `ditto` (rollback on failure), detaches, and
+  `execv`s the new binary.
+- **User data is never touched**: it lives in
+  `~/Library/Application Support/Ultra Web Crawler/data` (see
+  `crawler/store.py: project_root()`), outside the bundle, so every update
+  and every new user install keeps its own data.
 
 ## Credentials (as of 2026-12-24)
 
