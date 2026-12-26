@@ -432,6 +432,23 @@ def _run_harvest(payload: CrawlRequest) -> None:
             source = dict(state.source) if state.source else _source_for_crawl(payload)
             options = dict(state.options)
         timeout_ms = int(defaults.get("timeout_ms", 60000))
+        # Pre-flight: a previous crash may have left the engine down. Revive
+        # it before the first scrape instead of failing every page.
+        from crawler.client import engine_healthy, restart_local_engine
+
+        if not engine_healthy(timeout=1.5):
+            _handle_event(
+                {"type": "log", "level": "warn", "message": "Engine offline, restarting Firecrawl Local"}
+            )
+            if not restart_local_engine():
+                _handle_event(
+                    {
+                        "type": "error",
+                        "stage": "engine",
+                        "message": "Firecrawl Local engine is offline and could not be restarted.",
+                        "blocked": False,
+                    }
+                )
         client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
         scope, intent = _resolved_crawl_scope(payload, source)
         result = harvest_source(
@@ -572,9 +589,9 @@ async def _remember_loop() -> None:
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_license_revalidate_loop, daemon=True).start()
     try:
-        from crawler.index import sync_new_runs
+        from crawler.index import sync_loop
 
-        threading.Thread(target=sync_new_runs, daemon=True).start()
+        threading.Thread(target=sync_loop, daemon=True).start()
     except Exception:  # noqa: BLE001
         pass
 

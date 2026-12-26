@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
+from firecrawl import Firecrawl
 
 from crawler.cli import (
     DEFAULT_SOURCES,
@@ -26,7 +27,7 @@ from crawler.cli import (
     cmd_health,
 )
 from crawler.browser import shared_stealth_browser
-from crawler.client import make_client, restart_local_engine
+from crawler.client import looks_engine_down, make_client, restart_local_engine
 from crawler.types import fallback_kind
 from crawler.extract import (
     MARKDOWN_LINK,
@@ -324,7 +325,7 @@ def _path_allowed(url: str, source: dict[str, Any] | None) -> bool:
     if not source:
         return True
     parsed = urlparse(url)
-    haystack = f"{parsed.path}?{parsed.query}"
+    haystack = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
     for pattern in source.get("exclude_paths") or []:
         if _path_match(haystack, str(pattern)):
             return False
@@ -636,6 +637,58 @@ BYPASS_USER_AGENT = (
 )
 
 
+PLAIN_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-CH-UA": '"Chromium";v="141", "Google Chrome";v="141", "Not/A)Brand";v="24"',
+    "Sec-CH-UA-Mobile": "?0",
+    "Sec-CH-UA-Platform": '"macOS"',
+}
+
+
+def _plain_doc(url: str) -> dict[str, Any] | None:
+    """Bypass fast path: fetch server-rendered HTML directly, no browser.
+
+    Many listing sites (Zillow included) ship their data in __NEXT_DATA__ /
+    JSON-LD on the initial response. A plain fetch is far faster than a
+    browser render and, when it returns a real page, the extraction path
+    (cards, JSON-LD, embedded state) works on the raw HTML as-is. Returns
+    None for walls, errors, or thin SPA shells so the caller falls back to
+    the engine.
+    """
+    try:
+        response = httpx.get(url, headers=PLAIN_HEADERS, follow_redirects=True, timeout=25.0)
+    except httpx.HTTPError:
+        return None
+    if response.status_code in CHALLENGE_STATUS or response.status_code >= 400:
+        return None
+    html = response.text
+    from html import unescape as _unescape
+
+    text = _unescape(re.sub(r"<script\b[^>]*>.*?</script>", " ", html, flags=re.I | re.S))
+    text = _unescape(re.sub(r"<style\b[^>]*>.*?</style>", " ", text, flags=re.I | re.S))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    lowered = text.lower()
+    if any(marker in lowered for marker in CHALLENGE_MARKERS) or len(text) < 300:
+        return None
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    title = _unescape(title_match.group(1).strip()) if title_match else ""
+    links = re.findall(r'href=["\']((?:https?://[^"\']+|/[^"\']*))["\']', html, re.I)
+    return {
+        "markdown": text[:60_000],
+        "html": html,
+        "raw_html": html,
+        "links": links,
+        "metadata": {"title": title, "url": url, "status_code": response.status_code},
+    }
+
+
 def _plain_get(url: str) -> str:
     response = httpx.get(
         url,
@@ -851,6 +904,7 @@ def harvest_source(
     found_emails: dict[str, str] = {}
     found_phones: dict[str, str] = {}
     pending_crawled: list[str] = []  # flushed in batches, not per page
+    host_wall_until: dict[str, float] = {}  # bypass: per-host wall cooldown
     consecutive_challenges = 0
     consecutive_scrape_failures = 0
     halt_reason = ""
@@ -1020,6 +1074,7 @@ def harvest_source(
                 if page_blocked and not reached_site:
                     mark_site_unreachable()
         if blocked:
+            host_wall_until[_host(url)] = time.time() + 60.0
             consecutive_challenges += 1
             emit(
                 {
@@ -1108,7 +1163,8 @@ def harvest_source(
                 }
             )
             return False
-        client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
+        if isinstance(client, Firecrawl):
+            client = make_client(timeout=max(75.0, timeout_ms / 1000 + 15))
         emit({"type": "log", "level": "ok", "message": "Firecrawl Local restarted"})
         return True
 
@@ -1134,9 +1190,11 @@ def harvest_source(
     wall_retries = wall_retry_budget
 
     # Heavy pages (Zillow search-state URLs) can blow past the engine's
-    # internal navigation timeout and come back as a 502. A small fresh-retry
-    # budget keeps one slow page from killing the whole run.
-    timeout_retries = 2
+    # internal navigation timeout and come back as a 502. Each page gets a
+    # small fresh-retry budget (see scrape_page), capped globally so one
+    # pathological crawl cannot retry forever.
+    timeout_retry_total = 0
+    TIMEOUT_RETRY_CAP = 8
 
     def stealth_unusable() -> bool:
         return stealth is None or stealth.failed
@@ -1163,7 +1221,37 @@ def harvest_source(
             time.sleep(1.5)
         return True
 
-    def scrape_page(url: str, fresh: bool = False) -> Any:
+    def scrape_page(url: str, fresh: bool = False, retries_left: int = 2) -> Any:
+        if bypass and not fresh:
+            # Per-host wall cooldown: a walled host stays walled for a while;
+            # waiting beats hammering it with more requests.
+            until = host_wall_until.get(_host(url), 0.0)
+            if until > time.time():
+                emit({"type": "log", "level": "warn",
+                      "message": f"Cooling down for {_host(url)} ({until - time.time():.0f}s)"})
+                deadline = until
+                while time.time() < deadline:
+                    if stopped():
+                        raise CrawlStopped()
+                    time.sleep(min(1.0, deadline - time.time()))
+            plain = _plain_doc(url)
+            if plain is not None:
+                # A thin JS shell (HUD's search page) is a worse doc than the
+                # browser render. Only accept the plain fetch when it actually
+                # carries listing links or substantial body text.
+                if str(source.get("scope") or "site") in {"listings", "products"}:
+                    resolved = [
+                        urljoin(url, link) if link.startswith("/") else link
+                        for link in plain.get("links") or []
+                    ]
+                    substantive = any(
+                        matches_any(link, _patterns(source, defaults)) for link in resolved
+                    )
+                else:
+                    substantive = len(plain.get("markdown") or "") >= 2000
+                if substantive:
+                    emit({"type": "log", "level": "ok", "message": f"Bypass: plain fetch read {url}"})
+                    return plain
         kwargs = dict(scrape_kwargs)
         if fresh:
             # Bypass: force a live render so a retry is not served the cached
@@ -1193,11 +1281,20 @@ def harvest_source(
                 if stealth_unusable() and wall_cooldown():
                     if stopped():
                         raise CrawlStopped()
-                    return scrape_page(url, fresh=True)
+                    return scrape_page(url, fresh=True, retries_left=retries_left)
                 raise
-            if _engine_tab_dead(message) and recycle_engine():
+            # Engine process gone (connection refused / max retries): restart
+            # it and retry the page once with a fresh client.
+            if (looks_engine_down(message) or _engine_tab_dead(message)) and recycle_engine():
                 if stopped():
                     raise CrawlStopped()
+                emit(
+                    {
+                        "type": "log",
+                        "level": "warn",
+                        "message": "Engine unreachable, restarting Firecrawl Local and retrying",
+                    }
+                )
                 return run_interruptible(lambda: client.scrape(url, **scrape_kwargs), stopped)
             if not any(
                 bit in lowered for bit in ("timeout", "timed out", "502", "navigation failed")
@@ -1207,25 +1304,26 @@ def harvest_source(
             # up. The 30s wall cooldown only helps bot walls and Zillow-style
             # navigation 502s; a plain engine-level hang just wastes the wait,
             # so those retry after a short pause instead.
-            nonlocal timeout_retries
-            if timeout_retries > 0:
-                timeout_retries -= 1
+            nonlocal timeout_retry_total
+            if retries_left > 0 and timeout_retry_total < TIMEOUT_RETRY_CAP:
+                timeout_retry_total += 1
+                retries_left -= 1
                 emit(
                     {
                         "type": "log",
                         "level": "warn",
-                        "message": f"Navigation timed out, retrying scrape ({timeout_retries} retries left)",
+                        "message": f"Navigation timed out, retrying scrape ({retries_left} retries left for this page)",
                     }
                 )
                 wall_like = "502" in lowered or "navigation failed" in lowered
                 if wall_like and bypass and stealth_unusable() and wall_cooldown():
                     if stopped():
                         raise CrawlStopped()
-                    return scrape_page(url, fresh=True)
-                time.sleep(1.5)
+                    return scrape_page(url, fresh=True, retries_left=retries_left)
+                time.sleep(1.5 if retries_left > 0 else 4.0)
                 if stopped():
                     raise CrawlStopped()
-                return scrape_page(url, fresh=True)
+                return scrape_page(url, fresh=True, retries_left=retries_left)
             raise
         doc_dict = _doc_to_dict(doc)
         if _bot_wall_doc(doc_dict):
@@ -1379,9 +1477,10 @@ def harvest_source(
             except Exception as exc:
                 message = str(exc)
                 lowered = message.lower()
-                if _engine_tab_dead(message) and recycle_engine():
+                if (looks_engine_down(message) or _engine_tab_dead(message)) and recycle_engine():
                     if stopped():
                         raise CrawlStopped()
+                    emit({"type": "log", "level": "warn", "message": "Engine unreachable, restarting Firecrawl Local and retrying map"})
                     mapped = run_interruptible(lambda: client.map(url=start, limit=map_budget), stopped)
                 elif (
                     "502" in message

@@ -24,7 +24,7 @@ OG_TITLE_REV = re.compile(
     r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:title|twitter:title)["\']',
     re.IGNORECASE,
 )
-SKIP_IMAGE_BITS = (".svg", "favicon", "sprite", "logo", "icon", "pixel", "1x1")
+SKIP_IMAGE_BITS = (".svg", "favicon", "sprite", "logo", "icon", "pixel", "1x1", "placeholder", "blank", "spinner", "no-image", "noimage")
 CASE_NUMBER = re.compile(r"Case #:\s*(\d{3}-\d{6})")
 SKIP_TITLES = {
     "here",
@@ -498,6 +498,99 @@ def json_ld_listings(html: str, base_url: str = "") -> list[dict[str, str]]:
     return found
 
 
+STATE_JSON_SCRIPT = re.compile(
+    r'<script[^>]+(?:type=["\']application/json["\']|id=["\'](?:__NEXT_DATA__|__PRELOADED_STATE__|__INITIAL_STATE__|__NUXT_DATA__|__APOLLO_STATE__|__SENTINEL_STATE__)["\'])[^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+_STATE_BED_KEYS = {"numberofbedrooms", "beds", "bedroomcount", "bedrooms", "numbds", "numbeds", "bedroomscount"}
+_STATE_BATH_KEYS = {"numberofbathroomstotal", "numberofbathrooms", "bathrooms", "bathcount", "numbaths", "bathroomscount"}
+_STATE_SQFT_KEYS = {"livingarea", "squarefeet", "sqft", "livingareasqft", "interiorsqft"}
+_STATE_PRICE_KEYS = {"listprice", "askingprice", "price", "rentamount", "monthlyrent"}
+_STATE_DATE_KEYS = {"dateposted", "datelisted", "listeddate", "publishedat", "datecreated"}
+
+
+def _state_number(value: Any) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        return str(int(value)) if float(value).is_integer() else str(value)
+    text = str(value).strip().replace(",", "")
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return text
+    return ""
+
+
+def embedded_state_fields(html: str, url: str = "") -> dict[str, str]:
+    """Listing fields from embedded state JSON (Next.js and friends).
+
+    Walks each application/json script block once with a node budget, taking
+    the first plausible value per field. Only fills fields the caller does
+    not already have, so structured data and text extraction stay primary.
+    """
+    fields: dict[str, str] = {}
+    for block in STATE_JSON_SCRIPT.findall(html or ""):
+        try:
+            data = json.loads(block.strip())
+        except (json.JSONDecodeError, TypeError):
+            continue
+        budget = [20000]
+
+        def walk(node: Any, depth: int = 0) -> None:
+            if budget[0] <= 0 or depth > 10:
+                return
+            budget[0] -= 1
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    lowered = str(key).lower().replace("_", "").replace(" ", "")
+                    if lowered in _STATE_BED_KEYS and not fields.get("beds"):
+                        fields["beds"] = _state_number(value)
+                    elif lowered in _STATE_BATH_KEYS and not fields.get("baths"):
+                        fields["baths"] = _state_number(value)
+                    elif lowered in _STATE_SQFT_KEYS and not fields.get("sqft"):
+                        if isinstance(value, dict):
+                            fields["sqft"] = _state_number(value.get("value"))
+                        else:
+                            fields["sqft"] = _state_number(value)
+                    elif lowered in _STATE_PRICE_KEYS and not fields.get("price"):
+                        if isinstance(value, dict):
+                            fields["price"] = _state_number(value.get("value"))
+                        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                            fields["price"] = _state_number(value)
+                    elif lowered in _STATE_DATE_KEYS and not fields.get("date"):
+                        if isinstance(value, str) and value.strip():
+                            fields["date"] = value.strip()[:10]
+                    elif lowered == "address" and not fields.get("location"):
+                        if isinstance(value, str) and value.strip():
+                            fields["location"] = value.strip()
+                        elif isinstance(value, dict):
+                            parts = [
+                                str(value.get("streetAddress") or value.get("street") or value.get("addressLine1") or "").strip(),
+                                str(value.get("addressLocality") or value.get("city") or "").strip(),
+                            ]
+                            region = str(value.get("addressRegion") or value.get("state") or "").strip()
+                            postal = str(value.get("postalCode") or value.get("zip") or "").strip()
+                            if region:
+                                parts.append(f"{region} {postal}".strip())
+                            elif postal:
+                                parts.append(postal)
+                            fields["location"] = ", ".join(part for part in parts if part)
+                    walk(value, depth + 1)
+            elif isinstance(node, list):
+                for item in node[:50]:
+                    walk(item, depth + 1)
+            elif isinstance(node, str) and len(node) > 20 and node[0] in "{[":
+                # Sites like Zillow embed a JSON string inside the state
+                # (gdpClientCache). Descend into it instead of skipping.
+                try:
+                    walk(json.loads(node), depth + 1)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        walk(data)
+        if len(fields) >= 6:
+            break
+    return {key: value for key, value in fields.items() if value}
+
+
 def json_ld_fields(html: str, url: str = "") -> dict[str, str]:
     """Best JSON-LD fields for this page: prefer a node pointing at it."""
     nodes = _json_ld_nodes(html or "")
@@ -839,6 +932,11 @@ def better_title(current: str, incoming: str, url: str = "") -> bool:
 
 def humanize_slug(url: str) -> str:
     slug = listing_id(url)
+    # Zillow-style URLs end in a bare id (2054304154_zpid); the address slug
+    # lives in the previous segment.
+    segments = [part for part in urlparse(url).path.rstrip("/").split("/") if part]
+    if len(segments) > 1 and re.fullmatch(r"[0-9]+(_[a-z0-9]+)?", slug, re.I):
+        slug = segments[-2]
     slug = re.sub(r"[-_]+", " ", slug)
     slug = re.sub(r"\s+", " ", slug).strip()
     if not slug or slug.lower().startswith("http"):
@@ -847,6 +945,8 @@ def humanize_slug(url: str) -> str:
     for word in slug.split(" "):
         if word.lower() in {"ai", "sdr", "rag", "pdf", "ux", "api", "crm", "seo", "usa", "uk"}:
             words.append(word.upper())
+        elif word.isdigit():
+            words.append(word)
         else:
             words.append(word[:1].upper() + word[1:])
     return " ".join(words)
@@ -1223,9 +1323,15 @@ def listing_from_page(
     if image:
         record["image"] = image
     record.update(fields_from_text(f"{page_title}\n{description}\n{markdown or ''}"))
-    # Structured data beats regex: fill anything the text scan missed.
+    # Structured data beats regex — including overriding a stray first-match
+    # from the text scan (a "$49" promo beating the real list price).
+    # Titles and descriptions keep the page version.
     for key, value in json_ld_fields(raw_html or html or "", url).items():
-        if key != "title" and value and not record.get(key):
+        if key not in {"title", "description"} and value:
+            record[key] = value
+    # Embedded app state (Next.js etc.) is the other structured source.
+    for key, value in embedded_state_fields(raw_html or html or "", url).items():
+        if key not in {"title", "description"} and value:
             record[key] = value
     return record
 
@@ -1294,6 +1400,10 @@ def enrich_listings(
         url = normalize_url(item.get("url") or "")
         if url in cards:
             merge_listing_fields(item, cards[url])
+        # Already well-described items skip the window scans: on a big
+        # results page these run per listing and dominate extraction time.
+        if item.get("description") and (item.get("price") or item.get("location") or item.get("sqft")):
+            continue
         html_fields = html_context(html, url, page_url)
         if html_fields:
             merge_listing_fields(item, html_fields)

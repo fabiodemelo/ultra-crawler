@@ -105,6 +105,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_listings_site ON listings(site);
         CREATE INDEX IF NOT EXISTS idx_listings_kind ON listings(kind);
+        CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen DESC);
         """
     )
     conn.commit()
@@ -178,24 +179,26 @@ def index_run_payload(run_dir_name: str, payload: dict[str, Any], file: str = ""
                     continue
                 extra = {k: v for k, v in item.items() if k not in _KNOWN_KEYS}
                 values = {field: _clean(item.get(field)) for field in _LISTING_FIELDS}
+                # Never degrade a field: a re-crawl that extracts fewer
+                # details must not erase a better earlier record.
+                keep = (
+                    ", ".join(
+                        f"{field}=COALESCE(NULLIF(excluded.{field}, ''), listings.{field})"
+                        for field in _LISTING_FIELDS[1:]
+                    )
+                )
                 conn.execute(
-                    """
+                    f"""
                     INSERT INTO listings
                         (site, listing_id, title, url, kind, image, form, phone, name,
                          email, description, price, location, beds, baths, sqft, status,
                          date, case_number, extra, run_dir, first_seen, last_seen)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(site, listing_id) DO UPDATE SET
-                        title=excluded.title, url=excluded.url, kind=excluded.kind,
-                        image=excluded.image, form=excluded.form, phone=excluded.phone,
-                        name=excluded.name, email=excluded.email,
-                        description=excluded.description, price=excluded.price,
-                        location=excluded.location, beds=excluded.beds,
-                        baths=excluded.baths, sqft=excluded.sqft,
-                        status=excluded.status, date=excluded.date,
-                        case_number=excluded.case_number, extra=excluded.extra,
+                        {keep},
+                        extra=COALESCE(excluded.extra, listings.extra),
                         run_dir=excluded.run_dir, last_seen=excluded.last_seen
-                    """,
+                    """, 
                     (site, listing_id, *(values[f] for f in _LISTING_FIELDS[1:]),
                      json.dumps(extra) if extra else None, run_dir_name, ts, ts),
                 )
@@ -218,6 +221,18 @@ def index_run_dir(run_dir: Path) -> int:
         if isinstance(payload, dict):
             total += index_run_payload(name, payload, path.name)
     return total
+
+
+def sync_loop() -> None:
+    """Keep the index current while the app runs (not just at startup)."""
+    import time as _time
+
+    while True:
+        try:
+            sync_new_runs()
+        except Exception:  # noqa: BLE001
+            pass
+        _time.sleep(60)
 
 
 def sync_new_runs() -> int:

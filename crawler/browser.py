@@ -54,6 +54,22 @@ JS_ANCHORS = """() => Array.from(document.querySelectorAll("a[href], img[src]"))
 
 JS_BODY = "() => (document.body ? document.body.innerText : \"\")"
 
+JS_STEALTH = """() => {
+  Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+  window.chrome = window.chrome || {runtime: {}, app: {isInstalled: false}};
+  Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+  Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+  Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+  Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
+  const origQuery = window.navigator.permissions && navigator.permissions.query;
+  if (origQuery) {
+    navigator.permissions.query = (params) =>
+      params && params.name === 'notifications'
+        ? Promise.resolve({state: 'prompt'})
+        : origQuery(params);
+  }
+}"""
+
 CHALLENGE_WORDS = (
     "just a moment",
     "checking your browser",
@@ -136,6 +152,10 @@ class StealthBrowser:
                 try:
                     self._browser = self._launch_playwright()
                     self._page = self._browser.new_page()
+                    try:
+                        self._page.add_init_script(JS_STEALTH)
+                    except Exception:
+                        pass
                     atexit.register(self.close)
                     self.error = f"{self.error} (using Playwright Chromium: {cloak_exc})"
                     return True
@@ -153,15 +173,29 @@ class StealthBrowser:
         return launch(headless=self._headless, extension_paths=extension_paths)
 
     def _launch_playwright(self) -> Any:
-        """License-free fallback: plain Chromium via Playwright."""
+        """License-free fallback: Chromium via Playwright.
+
+        Prefers the installed Google Chrome (channel="chrome") — its
+        fingerprint is far harder to distinguish than bundled Chromium —
+        and masks the automation tells Playwright leaks by default.
+        """
         from playwright.sync_api import sync_playwright
 
         playwright = sync_playwright().start()
         self._playwright = playwright
-        return playwright.chromium.launch(
-            headless=self._headless,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--disable-dev-shm-usage",
+            "--disable-infobars",
+            "--window-size=1440,900",
+        ]
+        for kwargs in ({"channel": "chrome", "args": args}, {"args": args}):
+            try:
+                return playwright.chromium.launch(headless=self._headless, **kwargs)
+            except Exception:
+                continue
+        raise RuntimeError("Playwright Chromium could not launch")
 
     def scrape(self, url: str, timeout_ms: int = 30_000) -> dict[str, Any]:
         """Render one page and return a Firecrawl-shaped document."""
@@ -170,6 +204,10 @@ class StealthBrowser:
         with self._lock:
             page = self._page
             response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            try:
+                page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
             status = getattr(response, "status", None) or 200
             deadline = time.monotonic() + CHALLENGE_WAIT_SECONDS
             body = ""
