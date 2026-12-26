@@ -76,6 +76,7 @@ class CrawlRequest(BaseModel):
     url: str
     site_id: str = Field(default="", max_length=64)
     crawl_limit: int = Field(default=8, ge=0, le=40)
+    detail_limit: int = Field(default=40, ge=0, le=200)
     map_limit: int = Field(default=40, ge=1, le=200)
     scope: str = Field(default="site")
     intent: str = Field(default="", max_length=200)
@@ -470,6 +471,7 @@ def _run_harvest(payload: CrawlRequest) -> None:
                 "pause_seconds": payload.pause_seconds,
                 "skip_crawled": payload.skip_crawled,
                 "bypass": bool(payload.bypass) or bool(source.get("bypass")),
+                "detail_limit": payload.detail_limit,
             },
         )
         page_docs = result.pop("_page_docs", {})

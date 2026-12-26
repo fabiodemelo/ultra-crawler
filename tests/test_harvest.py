@@ -126,7 +126,65 @@ class HarvestTests(unittest.TestCase):
                 options={"pause_seconds": 0, "bypass": False})
         self.assertTrue(restart.called)
         self.assertTrue(result["listings"])
-        self.assertEqual(result["page_count"], 3)
+        # Start page + 2 frontiers (phase 1) + 3 detail pages (phase 2).
+        self.assertEqual(result["page_count"], 6)
+        self.assertEqual(result["detail_count"], 3)
+
+    def test_phase2_enriches_external_original(self):
+        # A county index links to the auction site's detail page on another
+        # domain. Phase 2 must follow it even though it matches no pattern.
+        class CountyClient(FakeClient):
+            def scrape(self, url, **kwargs):
+                self.scrape_formats.append(list(kwargs.get("formats") or []))
+                if url == START:
+                    return {"markdown": "[County Parcel 9](https://other.test/detail/9)",
+                            "html": "", "links": [], "images": [],
+                            "metadata": {"title": "Parcels", "status_code": 200}}
+                if url == "https://other.test/detail/9":
+                    return {"markdown": "![](https://ex.test/photo9.jpg)\nPrice: $12,500\n3 bd 2 ba",
+                            "html": "", "links": [], "images": [],
+                            "metadata": {"title": "Parcel 9", "status_code": 200}}
+                return super().scrape(url, **kwargs)
+
+        result = listings.harvest_source(
+            CountyClient(), make_source(), DEFAULTS, 10000, 2, 10,
+            options={"pause_seconds": 0, "bypass": False, "detail_limit": 5})
+        by_url = {r["url"]: r for r in result["listings"]}
+        external = by_url.get("https://other.test/detail/9")
+        self.assertIsNotNone(external, result["listings"])
+        self.assertEqual(external.get("image"), "https://ex.test/photo9.jpg")
+        self.assertIn("12,500", external.get("price", ""))
+        self.assertGreaterEqual(result["detail_count"], 1)
+
+    def test_phase2_skips_complete_listings(self):
+        class CompleteClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.calls = {}
+
+            def scrape(self, url, **kwargs):
+                self.calls[url] = self.calls.get(url, 0) + 1
+                self.scrape_formats.append(list(kwargs.get("formats") or []))
+                if url == START:
+                    return {"markdown": "",
+                            "html": ('<a href="https://example.test/listing/1">'
+                                     '<img src="https://ex.test/p1.jpg">'
+                                     '<h2>Home One</h2><p>$99,000 3 bd</p></a>'),
+                            "links": [], "images": [],
+                            "metadata": {"title": "Results", "status_code": 200}}
+                return super().scrape(url, **kwargs)
+
+        client = CompleteClient()
+        result = listings.harvest_source(
+            client, make_source(), DEFAULTS, 10000, 2, 10,
+            options={"pause_seconds": 0, "bypass": False, "detail_limit": 5})
+        listing = next((r for r in result["listings"] if r["url"].endswith("/listing/1")), None)
+        self.assertIsNotNone(listing)
+        self.assertEqual(listing.get("image"), "https://ex.test/p1.jpg")
+        # Image + price already present: phase 2 must not re-scrape it,
+        # while the incomplete map/frontier listings still enrich.
+        self.assertEqual(client.calls.get("https://example.test/listing/1", 0), 0)
+        self.assertEqual(result["detail_count"], 2)
 
     def test_timeout_retries_are_per_page(self):
         class TimeoutClient(FakeClient):

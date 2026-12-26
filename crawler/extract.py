@@ -161,6 +161,14 @@ SCRIPT_STYLE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re
 FAKE_PHONE_DIGITS = {"0000000000", "1111111111", "1234567890", "5555555555"}
 
 
+_NAV_LAST_SEGMENTS = {
+    "faqs", "faq", "contact", "contact-us", "accessibility", "about", "about-us",
+    "privacy", "privacy-policy", "terms", "terms-of-service", "login", "signin",
+    "sign-in", "register", "home", "index", "search", "sitemap", "careers",
+    "jobs", "press", "news", "blog", "portal", "home.html",
+}
+
+
 def flatten_links(raw: Any) -> list[str]:
     urls: list[str] = []
     if not raw:
@@ -243,7 +251,20 @@ def extract_listings(
         ):
             return
         if not force and not matches_any(url, rules):
-            return
+            # Cross-host card links with a real title are external originals
+            # (a county index linking to the auction site's detail page).
+            # Same-host URLs still need a pattern match, and nav links
+            # (FAQs, Contact, ...) are not detail pages. Detail titles
+            # carry a street number, parcel id, or comma address.
+            if not useful_title(title) or not base_url:
+                return
+            if urlparse(url).netloc == urlparse(base_url).netloc:
+                return
+            if not any(ch.isdigit() for ch in title) and "," not in title:
+                return
+            segments = [part for part in urlparse(url).path.split("/") if part]
+            if len(segments) < 2 or segments[-1].lower().rstrip(".html") in _NAV_LAST_SEGMENTS:
+                return
         current = found.get(url)
         clean_title = useful_title(title)
         if current is None:
@@ -1081,6 +1102,7 @@ class _AnchorCollector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.cards: list[dict[str, str]] = []
         self._skip = 0
+        self._nav_depth = 0
         self._card: dict[str, Any] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -1090,6 +1112,8 @@ class _AnchorCollector(HTMLParser):
         if self._skip:
             return
         attr = {key: value or "" for key, value in attrs}
+        if tag in {"header", "nav", "footer"}:
+            self._nav_depth += 1
         if tag == "a" and attr.get("href"):
             self._card = {
                 "href": attr["href"],
@@ -1099,6 +1123,7 @@ class _AnchorCollector(HTMLParser):
                 "img": "",
                 "in_heading": False,
                 "in_p": False,
+                "in_nav": self._nav_depth > 0,
             }
         if self._card is None:
             return
@@ -1113,6 +1138,8 @@ class _AnchorCollector(HTMLParser):
         if tag in {"script", "style"} and self._skip:
             self._skip -= 1
             return
+        if tag in {"header", "nav", "footer"}:
+            self._nav_depth = max(0, self._nav_depth - 1)
         if self._card is None:
             return
         if tag in {"h1", "h2", "h3", "h4", "strong"}:
@@ -1189,6 +1216,8 @@ def extract_html_cards(html: str, base_url: str = "") -> list[dict[str, str]]:
     page = normalize_url(base_url) if base_url else ""
     found: list[dict[str, str]] = []
     for card in parser.cards:
+        if card.get("in_nav"):
+            continue  # header/nav/footer links are not listing cards
         href = str(card.get("href") or "").strip()
         if href.startswith("/") and base_url:
             href = urljoin(base_url, href)

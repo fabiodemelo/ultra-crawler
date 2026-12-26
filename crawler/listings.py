@@ -905,6 +905,7 @@ def harvest_source(
     found_phones: dict[str, str] = {}
     pending_crawled: list[str] = []  # flushed in batches, not per page
     host_wall_until: dict[str, float] = {}  # bypass: per-host wall cooldown
+    external_listing_keys: set[str] = set()  # cross-host card originals
     consecutive_challenges = 0
     consecutive_scrape_failures = 0
     halt_reason = ""
@@ -973,7 +974,21 @@ def harvest_source(
         emit({"type": "log", "level": "warn", "message": message})
 
     def publish_listings(incoming: list[dict[str, str]]) -> None:
-        kept = [item for item in incoming if _item_url(item["url"], start, source, defaults)]
+        kept = []
+        for item in incoming:
+            if _item_url(item["url"], start, source, defaults):
+                kept.append(item)
+            elif (
+                item.get("source") in {"html", "card", "markdown"}
+                and useful_title(item.get("title") or "")
+                and _host(item["url"]) != _host(start)
+                and len([p for p in urlparse(item["url"]).path.split("/") if p]) >= 2
+                and _keep_url(item["url"], start, str(source.get("scope") or "site"), source)
+            ):
+                # External original linked from a titled card (county index
+                # -> auction detail page). Phase 2 follows these.
+                external_listing_keys.add(crawled_key(item["url"]))
+                kept.append(item)
         align_listing_fields(kept)
         _merge(listings, kept)
         for item in kept:
@@ -1231,7 +1246,7 @@ def harvest_source(
                 for link in plain.get("links") or []
             ]
             hits = sum(1 for link in resolved if matches_any(link, _patterns(source, defaults)))
-            return hits >= 3 or len(plain.get("markdown") or "") >= 2000
+            return hits >= 3
         return len(plain.get("markdown") or "") >= 2000
 
     def _thin_doc(doc_dict: dict[str, Any]) -> bool:
@@ -1661,18 +1676,16 @@ def harvest_source(
         candidates: list[str] = []
         seen_candidates: set[str] = {crawled_key(start)}
         scope_name = str(source.get("scope") or "site")
-        # Pagination frontiers are search pages, not listing URLs, so they
-        # bypass the listing-pattern gate but still respect path filters.
-        frontier_keys = {crawled_key(href) for href in next_pages}
-        for href in list(listings) + mapped_urls:
+        # Phase 1 continues with pagination frontiers only (search-result
+        # pages). Listing detail pages are phase 2 below, so every
+        # discovered listing gets its original link followed even when
+        # the discovery budget runs out.
+        for href in next_pages:
             cleaned = href.split("#", 1)[0]
             key = crawled_key(cleaned)
             if key in seen_candidates:
                 continue
-            if key not in frontier_keys:
-                if not _crawl_url(cleaned, start, source, defaults):
-                    continue
-            elif not _keep_url(cleaned, start, str(source.get("scope") or "site"), source):
+            if not _keep_url(cleaned, start, scope_name, source):
                 continue
             seen_candidates.add(key)
             candidates.append(cleaned)
@@ -1730,18 +1743,8 @@ def harvest_source(
                 publish_page(href, doc, meta)
                 crawled += 1
                 consecutive_scrape_failures = 0
-                # Second-order discovery: listings found on this page join
-                # the queue (still bounded by page_budget), so a results
-                # page scraped mid-run yields its detail pages too.
-                for discovered in list(listings):
-                    cleaned_new = discovered.split("#", 1)[0]
-                    new_key = crawled_key(cleaned_new)
-                    if new_key in seen_candidates:
-                        continue
-                    if not _crawl_url(cleaned_new, start, source, defaults):
-                        continue
-                    seen_candidates.add(new_key)
-                    candidates.append(cleaned_new)
+                # Listings found on this frontier page join the listings
+                # dict; phase 2 follows each of their original links.
                 if halt_reason:
                     emit(
                         {
@@ -1783,6 +1786,133 @@ def harvest_source(
             if crawl_blocked:
                 mark_site_unreachable()
 
+    # Phase 2: detail enrichment. Follow each discovered listing's original
+    # link (often external, e.g. a county auction page) and pull its photo
+    # and details, even when the link does not match the listing patterns.
+    # Listings missing a photo go first, then ones missing key fields;
+    # complete listings are not re-scraped.
+    _detail_limit_opt = opts.get("detail_limit")
+    detail_limit = (
+        int(_detail_limit_opt)
+        if _detail_limit_opt is not None
+        else (page_budget if page_budget > 0 else 0)
+    )
+    detail_scraped = 0
+    detail_skipped = 0
+    if detail_limit > 0 and not stopped() and listings:
+
+        def _needs_detail(item: dict[str, Any]) -> int:
+            if not item.get("image"):
+                return 0
+            if not (item.get("price") or item.get("location") or item.get("beds") or item.get("baths") or item.get("sqft")):
+                return 1
+            return 2
+
+        def enrich_listing(url: str, doc: dict[str, Any], meta: dict[str, Any]) -> None:
+            nonlocal reached_site
+            url = normalize_url(url)
+            if _bot_wall_doc(doc):
+                return
+            html = str(doc.get("html") or "")
+            record = _page_record(url, doc, meta)
+            if url not in seen_pages:
+                seen_pages.add(url)
+                pages.append({k: v for k, v in record.items() if k != "markdown"})
+            pending_crawled.append(url)
+            if len(pending_crawled) >= 10:
+                remember_crawled_urls(pending_crawled)
+                pending_crawled.clear()
+            prior_crawled.add(crawled_key(url))
+            image = extract_listing_image(
+                markdown=record.get("markdown") or "",
+                html=html,
+                metadata=meta,
+                images=doc.get("images"),
+            )
+            page_fields = listing_from_page(
+                url=url,
+                title=str(record.get("title") or ""),
+                markdown=record.get("markdown") or "",
+                html=html,
+                raw_html=str(doc.get("raw_html") or doc.get("rawHtml") or ""),
+                metadata=meta,
+            )
+            if image:
+                page_fields["image"] = image
+            target = listings.get(url)
+            if target is None:
+                publish_listings([page_fields])
+                return
+            before = dict(target)
+            merge_listing_fields(target, page_fields)
+            if _listing_record(target, source) != _listing_record(before, source):
+                emit({"type": "listing", "listing": _listing_record(target, source)})
+            reached_site = True
+
+        queue = [item for item in listings.values() if _needs_detail(item) < 2]
+        queue.sort(key=_needs_detail)  # stable: discovery order within a tier
+        emit(
+            {
+                "type": "status",
+                "phase": "detail",
+                "message": f"Fetching details for {len(queue)} listings · photo and data",
+            }
+        )
+        detail_failures = 0
+        try:
+            for item in queue:
+                if stopped() or detail_scraped >= detail_limit:
+                    break
+                url = str(item.get("url") or "")
+                if not url:
+                    continue
+                if skip_crawled and crawled_key(url) in prior_crawled and item.get("image"):
+                    detail_skipped += 1
+                    continue
+                pause_between_pages()
+                if stopped() or detail_scraped >= detail_limit:
+                    break
+                emit(
+                    {
+                        "type": "status",
+                        "phase": "detail",
+                        "message": f"Fetching details {url} · {detail_scraped + 1}/{detail_limit}",
+                    }
+                )
+                try:
+                    doc = _doc_to_dict(scrape_page(url))
+                except CrawlStopped:
+                    raise
+                except Exception as exc:
+                    detail_failures += 1
+                    errors.append(f"detail: {exc}")
+                    emit({"type": "error", "stage": "detail", "message": str(exc)})
+                    if detail_failures >= fail_limit:
+                        emit(
+                            {"type": "log", "level": "warn",
+                             "message": "Detail enrichment stopped after repeated failures"}
+                        )
+                        break
+                    continue
+                enrich_listing(url, doc, _metadata(doc))
+                detail_scraped += 1
+                detail_failures = 0
+            emit(
+                {
+                    "type": "log",
+                    "level": "ok",
+                    "message": (
+                        f"Detail enrichment complete · {detail_scraped} listings enriched"
+                        + (f" · skipped {detail_skipped} already crawled" if detail_skipped else "")
+                    ),
+                }
+            )
+        except CrawlStopped:
+            halt_reason = halt_reason or "Stopped"
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"detail: {exc}")
+            emit({"type": "error", "stage": "detail", "message": str(exc)})
+
     if pending_crawled:
         remember_crawled_urls(pending_crawled)
         pending_crawled.clear()
@@ -1790,7 +1920,11 @@ def harvest_source(
     records = [_listing_record(item, source) for item in listings.values()]
     scope_name = str(source.get("scope") or "site")
     if scope_name in {"listings", "products"}:
-        records = [row for row in records if _item_url(str(row.get("url") or ""), start, source, defaults)]
+        records = [
+            row for row in records
+            if _item_url(str(row.get("url") or ""), start, source, defaults)
+            or crawled_key(str(row.get("url") or "")) in external_listing_keys
+        ]
     align_listing_fields(records)
     records.sort(key=lambda row: row["url"])
     if not records and not halt_reason and not stopped():
@@ -1816,6 +1950,7 @@ def harvest_source(
         "ok": bool(records),
         "listing_count": len(records),
         "page_count": len(slim_pages),
+        "detail_count": detail_scraped,
         "contact_count": len(found_emails) + len(found_phones),
         "emails": list(found_emails.values()),
         "phones": list(found_phones.values()),
@@ -1829,6 +1964,7 @@ def harvest_source(
             "ok": result["ok"],
             "listing_count": result["listing_count"],
             "page_count": result["page_count"],
+            "detail_count": result["detail_count"],
             "contact_count": result["contact_count"],
             "error_count": len(errors),
             "stopped": stopped(),
@@ -1889,6 +2025,7 @@ def cmd_listings(args: argparse.Namespace) -> int:
             options={
                 "scope": str(source.get("scope") or "listings"),
                 "bypass": bool(getattr(args, "bypass", False)),
+                "detail_limit": args.detail_limit,
             },
         )
         stored = {key: value for key, value in result.items() if not key.startswith("_")}
@@ -1931,6 +2068,7 @@ def add_listings_parser(sub: argparse._SubParsersAction) -> None:
         help="Limit to a source id (repeatable)",
     )
     parser.add_argument("--crawl-limit", type=int, default=None)
+    parser.add_argument("--detail-limit", type=int, default=None)
     parser.add_argument("--map-limit", type=int, default=None)
     parser.add_argument(
         "--bypass",
