@@ -27,6 +27,17 @@ dmg="dist/Ultra-Web-Crawler-${version}.dmg"
 
 echo "==> version $version"
 
+# Keep the package's __version__ (health endpoint, license headers) in sync
+# with pyproject.toml, so it never drifts behind the bundle version.
+python3 - "$version" <<'PYEOF'
+import pathlib, sys
+path = pathlib.Path("crawler/__init__.py")
+text = path.read_text(encoding="utf-8")
+new = f'__version__ = "{sys.argv[1]}"'
+import re
+path.write_text(re.sub(r'^__version__ = ".*"$', new, text, flags=re.M), encoding="utf-8")
+PYEOF
+
 echo "==> pyinstaller"
 .venv/bin/pyinstaller --noconfirm packaging/ultra.spec > /dev/null
 
