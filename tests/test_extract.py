@@ -112,6 +112,17 @@ class EmbeddedStateTests(unittest.TestCase):
         self.assertNotIn("price", extract.embedded_state_fields(html))
 
 
+class RawHtmlCardsTests(unittest.TestCase):
+    def test_cards_prefer_raw_html(self):
+        # Firecrawl's sanitized html drops <img> tags that rawHtml keeps.
+        html = '<a href="https://ex.test/listing/1"><h2>Sunny Home</h2></a>'
+        raw = ('<a href="https://ex.test/listing/1"><img src="https://ex.test/photo.jpg">'
+               '<h2>Sunny Home</h2><p>3 beds, nice yard</p></a>')
+        found = extract.extract_listings(html=html, raw_html=raw, patterns=["/listing/"])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].get("image"), "https://ex.test/photo.jpg")
+
+
 class FieldExtractionTests(unittest.TestCase):
     def test_sqft_variants(self):
         self.assertEqual(extract.fields_from_text("1,450 sqft")["sqft"], "1,450")

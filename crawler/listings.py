@@ -1221,6 +1221,29 @@ def harvest_source(
             time.sleep(1.5)
         return True
 
+    def _plain_substantive(plain: dict[str, Any], url: str) -> bool:
+        # A thin JS shell (HUD's search page) is a worse doc than the
+        # browser render. Only accept the plain fetch when it actually
+        # carries listing links or substantial body text.
+        if str(source.get("scope") or "site") in {"listings", "products"}:
+            resolved = [
+                urljoin(url, link) if link.startswith("/") else link
+                for link in plain.get("links") or []
+            ]
+            hits = sum(1 for link in resolved if matches_any(link, _patterns(source, defaults)))
+            return hits >= 3 or len(plain.get("markdown") or "") >= 2000
+        return len(plain.get("markdown") or "") >= 2000
+
+    def _thin_doc(doc_dict: dict[str, Any]) -> bool:
+        # The engine returned a soft-wall shell (status 200, no real content).
+        # A plain GET often has the server-rendered page the browser missed.
+        if str(source.get("scope") or "site") in {"listings", "products"}:
+            links = list(flatten_links(doc_dict.get("links")))
+            links += [href for _, href in MARKDOWN_LINK.findall(str(doc_dict.get("markdown") or ""))]
+            hits = sum(1 for link in links if matches_any(link, _patterns(source, defaults)))
+            return hits < 3
+        return len(str(doc_dict.get("markdown") or "")) < 300
+
     def scrape_page(url: str, fresh: bool = False, retries_left: int = 2) -> Any:
         if bypass and not fresh:
             # Per-host wall cooldown: a walled host stays walled for a while;
@@ -1234,22 +1257,18 @@ def harvest_source(
                     if stopped():
                         raise CrawlStopped()
                     time.sleep(min(1.0, deadline - time.time()))
-            plain = _plain_doc(url)
-            if plain is not None:
-                # A thin JS shell (HUD's search page) is a worse doc than the
-                # browser render. Only accept the plain fetch when it actually
-                # carries listing links or substantial body text.
-                if str(source.get("scope") or "site") in {"listings", "products"}:
-                    resolved = [
-                        urljoin(url, link) if link.startswith("/") else link
-                        for link in plain.get("links") or []
-                    ]
-                    substantive = any(
-                        matches_any(link, _patterns(source, defaults)) for link in resolved
-                    )
-                else:
-                    substantive = len(plain.get("markdown") or "") >= 2000
-                if substantive:
+            # IP-level throttling is intermittent: a plain fetch that is
+            # walled once often succeeds after a short backoff. Try up to
+            # three times before falling back to the browser engines.
+            for attempt, delay in enumerate((0.0, 2.0, 5.0)):
+                if delay:
+                    deadline = time.time() + delay
+                    while time.time() < deadline:
+                        if stopped():
+                            raise CrawlStopped()
+                        time.sleep(min(0.5, deadline - time.time()))
+                plain = _plain_doc(url)
+                if plain is not None and _plain_substantive(plain, url):
                     emit({"type": "log", "level": "ok", "message": f"Bypass: plain fetch read {url}"})
                     return plain
         kwargs = dict(scrape_kwargs)
@@ -1326,6 +1345,18 @@ def harvest_source(
                 return scrape_page(url, fresh=True, retries_left=retries_left)
             raise
         doc_dict = _doc_to_dict(doc)
+        if not bypass and _thin_doc(doc_dict):
+            for attempt, delay in enumerate((0.0, 2.0)):
+                if delay:
+                    deadline = time.time() + delay
+                    while time.time() < deadline:
+                        if stopped():
+                            raise CrawlStopped()
+                        time.sleep(min(0.5, deadline - time.time()))
+                plain = _plain_doc(url)
+                if plain is not None and _plain_substantive(plain, url):
+                    emit({"type": "log", "level": "ok", "message": f"Engine render was thin; plain fetch read {url}"})
+                    return plain
         if _bot_wall_doc(doc_dict):
             fallback = fetch_via_stealth(url)
             if fallback is not None:

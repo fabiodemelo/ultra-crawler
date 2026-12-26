@@ -254,7 +254,9 @@ def extract_listings(
 
     for title, href in MARKDOWN_LINK.findall(markdown or ""):
         add(href, title, "markdown")
-    for card in extract_html_cards(html, base_url):
+    # rawHtml keeps the full DOM (Firecrawl's html drops more <img> tags);
+    # the card collector skips script/style content either way.
+    for card in extract_html_cards(raw_html or html, base_url):
         add(
             card["url"],
             card.get("title") or "",
