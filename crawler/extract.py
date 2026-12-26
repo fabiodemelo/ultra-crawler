@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from html import unescape
 from html.parser import HTMLParser
@@ -94,7 +95,7 @@ PRICE_RE = re.compile(
 )
 BEDS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:bd|beds?|br|bedrooms?)\b", re.IGNORECASE)
 BATHS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:ba|baths?|bathrooms?)\b", re.IGNORECASE)
-SQFT_RE = re.compile(r"([\d,]+)\s*(?:sq\.?\s*ft|sqft|square feet)\b", re.IGNORECASE)
+SQFT_RE = re.compile(r"([\d,]+)\s*(?:sq\.?\s*ft\.?|sqft|square feet|ft\u00b2)", re.IGNORECASE)
 LOCATION_RE = re.compile(r"\b([A-Z][a-zA-Z .'-]{1,40},\s*[A-Z]{2})(?:\s+\d{5})?\b")
 DATE_RE = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
@@ -193,6 +194,7 @@ def extract_listings(
     *,
     markdown: str = "",
     html: str = "",
+    raw_html: str = "",
     links: Any = None,
     patterns: list[str] | None = None,
     base_url: str = "",
@@ -274,6 +276,11 @@ def extract_listings(
         current = found.get(normalize_url(item["url"]))
         if current is not None:
             merge_listing_fields(current, item)
+    for item in json_ld_listings(raw_html or html or "", base_url):
+        add(item["url"], item.get("title") or "", "json-ld", force=True)
+        current = found.get(normalize_url(item["url"]))
+        if current is not None:
+            merge_listing_fields(current, item)
     listings = list(found.values())
     enrich_listings(listings, markdown=markdown, html=html, page_url=base_url)
     return align_listing_fields(listings)
@@ -314,6 +321,202 @@ def extract_case_listings(markdown: str, base_url: str = "") -> list[dict[str, s
     return found
 
 
+JSON_LD_SCRIPT = re.compile(
+    r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+LISTING_JSON_TYPES = {
+    "Product",
+    "RealEstateListing",
+    "SingleFamilyResidence",
+    "Apartment",
+    "ApartmentComplex",
+    "House",
+    "Residence",
+    "Offer",
+    "JobPosting",
+    "Event",
+}
+
+
+def _json_ld_nodes(html: str) -> list[dict[str, Any]]:
+    """Parse embedded JSON-LD blocks into node dicts."""
+    nodes: list[dict[str, Any]] = []
+    for block in JSON_LD_SCRIPT.findall(html or ""):
+        try:
+            data = json.loads(block.strip())
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(data, list):
+            nodes.extend(item for item in data if isinstance(item, dict))
+        elif isinstance(data, dict):
+            graph = data.get("@graph")
+            if isinstance(graph, list):
+                nodes.extend(item for item in graph if isinstance(item, dict))
+            else:
+                nodes.append(data)
+    return nodes
+
+
+def _ld_types(node: dict[str, Any]) -> list[str]:
+    value = node.get("@type")
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def _ld_first(node: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if node.get(key) not in (None, "", []):
+            return node[key]
+    return None
+
+
+def _ld_offer(node: dict[str, Any]) -> dict[str, Any]:
+    offers = node.get("offers")
+    if isinstance(offers, dict):
+        return offers
+    if isinstance(offers, list) and offers and isinstance(offers[0], dict):
+        return offers[0]
+    return {}
+
+
+def _ld_location(node: dict[str, Any]) -> str:
+    address = _ld_first(node, "address")
+    if isinstance(address, str):
+        return address.strip()
+    if isinstance(address, list) and address and isinstance(address[0], dict):
+        address = address[0]
+    if isinstance(address, dict):
+        parts = [
+            str(address.get("streetAddress") or "").strip(),
+            str(address.get("addressLocality") or "").strip(),
+        ]
+        region = str(address.get("addressRegion") or "").strip()
+        postal = str(address.get("postalCode") or "").strip()
+        if region:
+            parts.append(f"{region} {postal}".strip())
+        elif postal:
+            parts.append(postal)
+        return ", ".join(part for part in parts if part)
+    return ""
+
+
+def _ld_sqft(node: dict[str, Any]) -> str:
+    size = node.get("floorSize")
+    if isinstance(size, dict):
+        value = size.get("value")
+        unit = str(size.get("unitText") or "").lower()
+        if value is not None and ("sq" in unit or "foot" in unit or "ft" in unit):
+            return str(value).strip()
+        if value is not None:
+            return str(value).strip()
+    if isinstance(size, str):
+        match = SQFT_RE.search(size)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _ld_fields(node: dict[str, Any]) -> dict[str, str]:
+    """Map one JSON-LD node to listing fields."""
+    fields: dict[str, str] = {}
+    name = _ld_first(node, "name", "headline")
+    if isinstance(name, str) and name.strip():
+        fields["title"] = name.strip()
+    description = _ld_first(node, "description")
+    if isinstance(description, str) and description.strip():
+        fields["description"] = description.strip()[:240]
+    offer = _ld_offer(node)
+    price = offer.get("price")
+    if price not in (None, ""):
+        fields["price"] = str(price).strip()
+    availability = str(offer.get("availability") or "").rsplit("/", 1)[-1].replace("In", "in ", 1)
+    if availability.strip():
+        fields["status"] = availability.strip()
+    image = _ld_first(node, "image", "thumbnailUrl")
+    if isinstance(image, str) and _usable_image(image):
+        fields["image"] = image.strip()
+    elif isinstance(image, list):
+        for item in image:
+            if isinstance(item, str) and _usable_image(item):
+                fields["image"] = item.strip()
+                break
+    location = _ld_location(node)
+    if location:
+        fields["location"] = location
+    for key, field in (("numberOfBedrooms", "beds"), ("numberOfBathroomsTotal", "baths")):
+        if node.get(key) not in (None, ""):
+            fields[field] = str(node[key]).strip()
+    sqft = _ld_sqft(node)
+    if sqft:
+        fields["sqft"] = sqft
+    date = _ld_first(node, "datePosted", "dateCreated", "datePublished", "startDate")
+    if isinstance(date, str) and date.strip():
+        fields["date"] = date.strip()[:10]
+    telephone = node.get("telephone")
+    if isinstance(telephone, str) and telephone.strip():
+        fields["phone"] = telephone.strip()
+    email = node.get("email")
+    if isinstance(email, str) and email.strip():
+        fields["email"] = email.strip()
+    return fields
+
+
+def json_ld_listings(html: str, base_url: str = "") -> list[dict[str, str]]:
+    """Listing records from JSON-LD typed nodes and ItemLists."""
+    found: list[dict[str, str]] = []
+    for node in _json_ld_nodes(html or ""):
+        types = _ld_types(node)
+        if "ItemList" in types:
+            elements = node.get("itemListElement")
+            if isinstance(elements, list):
+                for element in elements:
+                    if not isinstance(element, dict):
+                        continue
+                    item = element.get("item") if isinstance(element.get("item"), dict) else element
+                    url = str(item.get("url") or item.get("@id") or "").strip()
+                    if not url.startswith("http") and base_url:
+                        url = urljoin(base_url, url) if url.startswith("/") else url
+                    if url.startswith("http"):
+                        record = {"url": normalize_url(url), "source": "json-ld"}
+                        record.update(_ld_fields(item))
+                        found.append(record)
+            continue
+        if not types or not set(types) & LISTING_JSON_TYPES:
+            continue
+        url = str(_ld_first(node, "url", "@id") or "").strip()
+        if not url.startswith("http") and base_url and url.startswith("/"):
+            url = urljoin(base_url, url)
+        if not url.startswith("http"):
+            continue
+        record = {"url": normalize_url(url), "source": "json-ld"}
+        record.update(_ld_fields(node))
+        found.append(record)
+    return found
+
+
+def json_ld_fields(html: str, url: str = "") -> dict[str, str]:
+    """Best JSON-LD fields for this page: prefer a node pointing at it."""
+    nodes = _json_ld_nodes(html or "")
+    if not nodes:
+        return {}
+    target = normalize_url(url) if url else ""
+    for node in nodes:
+        node_url = str(_ld_first(node, "url", "@id") or "")
+        if target and node_url and normalize_url(node_url) == target:
+            return _ld_fields(node)
+    for node in nodes:
+        if set(_ld_types(node)) & LISTING_JSON_TYPES:
+            return _ld_fields(node)
+    for node in nodes:
+        if _ld_offer(node).get("price") is not None or _ld_first(node, "name"):
+            return _ld_fields(node)
+    return {}
+
+
 def _usable_image(url: str) -> bool:
     cleaned = url.strip()
     if not cleaned.startswith("http"):
@@ -327,6 +530,7 @@ def extract_listing_image(
     markdown: str = "",
     html: str = "",
     metadata: dict[str, Any] | None = None,
+    images: Any = None,
 ) -> str:
     """Pick a public photo URL from scrape metadata, HTML, or markdown."""
     meta = metadata or {}
@@ -341,6 +545,9 @@ def extract_listing_image(
     html_match = OG_IMAGE.search(html or "")
     if html_match and _usable_image(html_match.group(1)):
         return html_match.group(1).strip()
+    for item in flatten_links(images) if isinstance(images, (list, dict)) else []:
+        if _usable_image(item):
+            return item.strip()
     for href in MARKDOWN_IMAGE.findall(markdown or ""):
         if _usable_image(href):
             return href
@@ -395,12 +602,24 @@ def collect_page_contacts(
     title: str = "",
     markdown: str = "",
     html: str = "",
+    native_emails: Any = None,
+    native_phones: Any = None,
 ) -> dict[str, list[str]]:
     """Unique public emails and phone numbers from a page, not repeated footer hits."""
     visible = _visible_html(html)
     blob = f"{title}\n{markdown}\n{visible}"
     emails = extract_emails(blob)
     phones = extract_phones(blob)
+    for item in flatten_links(native_emails) if isinstance(native_emails, (list, dict)) else []:
+        candidate = str(item or "").strip().strip(".,;:()[]<>").lower()
+        if candidate and "@" in candidate and not any(bit in candidate for bit in SKIP_EMAIL_BITS):
+            if candidate not in emails:
+                emails.append(candidate)
+    for item in flatten_links(native_phones) if isinstance(native_phones, (list, dict)) else []:
+        digits = re.sub(r"\D", "", str(item or ""))
+        if len(digits) >= 10 and digits[-10:] not in FAKE_PHONE_DIGITS and len(set(digits[-10:])) > 1:
+            if digits not in {re.sub(r"\D", "", phone) for phone in phones}:
+                phones.append(str(item).strip())
     seen_emails = set(emails)
     seen_phones = {re.sub(r"\D", "", item) for item in phones}
     for raw in MAILTO_HREF.findall(html or ""):
@@ -452,11 +671,23 @@ def extract_contacts(
     links: Any = None,
     title: str = "",
     intent: str = "",
+    native_emails: Any = None,
+    native_phones: Any = None,
 ) -> list[dict[str, str]]:
     """Collect public name, phone, email, and contact-form details from a page."""
     blob = f"{title}\n{markdown}\n{html}"
     emails = extract_emails(blob)
     phones = extract_phones(blob)
+    collected = collect_page_contacts(
+        title=title, markdown=markdown, html=html,
+        native_emails=native_emails, native_phones=native_phones,
+    )
+    for email in collected["emails"]:
+        if email not in emails:
+            emails.append(email)
+    for phone in collected["phones"]:
+        if re.sub(r"\D", "", phone) not in {re.sub(r"\D", "", item) for item in phones}:
+            phones.append(phone)
     name = extract_contact_name(markdown, title)
     form = extract_contact_form(url, markdown, html, links)
     if intent and not _matches_intent(f"{name} {title} {blob}", intent):
@@ -973,6 +1204,7 @@ def listing_from_page(
     title: str = "",
     markdown: str = "",
     html: str = "",
+    raw_html: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     meta = metadata or {}
@@ -990,7 +1222,11 @@ def listing_from_page(
     image = extract_listing_image(markdown=markdown, html=html, metadata=meta)
     if image:
         record["image"] = image
-    record.update(fields_from_text(f"{page_title}\n{description}\n{(markdown or '')[:900]}"))
+    record.update(fields_from_text(f"{page_title}\n{description}\n{markdown or ''}"))
+    # Structured data beats regex: fill anything the text scan missed.
+    for key, value in json_ld_fields(raw_html or html or "", url).items():
+        if key != "title" and value and not record.get(key):
+            record[key] = value
     return record
 
 

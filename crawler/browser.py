@@ -179,6 +179,9 @@ class StealthBrowser:
                     break
                 time.sleep(POLL_INTERVAL)
             _scroll_to_load_lazy(page)
+            # The body captured before scrolling predates the lazy-loaded
+            # cards; re-read it so their text (beds, sqft, prices) is kept.
+            body = str(page.evaluate(JS_BODY) or body)
             title = str(page.title() or "")
             html = str(page.content() or "")
             anchors = list(page.evaluate(JS_ANCHORS) or [])

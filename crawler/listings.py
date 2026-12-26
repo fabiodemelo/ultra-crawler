@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import random
+from concurrent.futures import ThreadPoolExecutor
 import re
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
@@ -27,6 +29,7 @@ from crawler.browser import shared_stealth_browser
 from crawler.client import make_client, restart_local_engine
 from crawler.types import fallback_kind
 from crawler.extract import (
+    MARKDOWN_LINK,
     align_listing_fields,
     collect_page_contacts,
     document_title,
@@ -46,7 +49,7 @@ from crawler.extract import (
     normalize_url,
     useful_title,
 )
-from crawler.store import crawled_key, load_crawled_urls, new_run_dir, remember_crawled_url, write_json
+from crawler.store import crawled_key, load_crawled_urls, new_run_dir, remember_crawled_urls, write_json
 
 EventFn = Callable[[dict[str, Any]], None]
 StopFn = Callable[[], bool]
@@ -269,12 +272,10 @@ def apply_scope(source: dict[str, Any], scope: str, intent: str = "") -> dict[st
     scoped["intent"] = intent
     if scope == "site":
         scoped["listing_patterns"] = [r"/"]
-        scoped["include_paths"] = None
         scoped["collect_pages"] = True
         return scoped
     if scope == "products":
         scoped["listing_patterns"] = list(PRODUCT_PATTERNS)
-        scoped["include_paths"] = None
         return scoped
     if scope == "listings":
         patterns = [str(item) for item in (scoped.get("listing_patterns") or []) if str(item).strip()]
@@ -285,7 +286,6 @@ def apply_scope(source: dict[str, Any], scope: str, intent: str = "") -> dict[st
         return scoped
     if scope in {"videos", "contact", "linkedin"}:
         scoped["listing_patterns"] = [r"/"]
-        scoped["include_paths"] = None
         scoped["visit_pages"] = True
         return scoped
     if scope == "other":
@@ -307,9 +307,36 @@ def is_asset_url(url: str) -> bool:
     return path.endswith(ASSET_SUFFIXES)
 
 
+def _path_match(haystack: str, pattern: str) -> bool:
+    pattern = str(pattern or "").strip()
+    if not pattern:
+        return False
+    if pattern.startswith("^"):
+        try:
+            return re.search(pattern, haystack, re.IGNORECASE) is not None
+        except re.error:
+            return pattern in haystack
+    return pattern.lower() in haystack.lower()
+
+
+def _path_allowed(url: str, source: dict[str, Any] | None) -> bool:
+    """Honor a site's include_paths / exclude_paths on same-host URLs."""
+    if not source:
+        return True
+    parsed = urlparse(url)
+    haystack = f"{parsed.path}?{parsed.query}"
+    for pattern in source.get("exclude_paths") or []:
+        if _path_match(haystack, str(pattern)):
+            return False
+    includes = [str(p) for p in (source.get("include_paths") or []) if str(p).strip()]
+    if includes and not any(_path_match(haystack, item) for item in includes):
+        return False
+    return True
+
+
 def _item_url(url: str, start: str, source: dict[str, Any], defaults: dict[str, Any]) -> bool:
     scope = str(source.get("scope") or "site")
-    if not _keep_url(url, start, scope):
+    if not _keep_url(url, start, scope, source):
         return False
     if scope in {"listings", "products"}:
         return matches_any(url, _patterns(source, defaults))
@@ -320,7 +347,7 @@ def _crawl_url(url: str, start: str, source: dict[str, Any], defaults: dict[str,
     scope = str(source.get("scope") or "site")
     if scope in {"listings", "products"}:
         return _item_url(url, start, source, defaults)
-    return _keep_url(url, start, scope)
+    return _keep_url(url, start, scope, source)
 
 
 def _scrape_failed(message: str) -> bool:
@@ -343,7 +370,9 @@ def _engine_tab_dead(message: str) -> bool:
     return "could not open a tab" in lowered or "receiver is gone" in lowered
 
 
-def _keep_url(url: str, start: str, scope: str = "site") -> bool:
+def _keep_url(
+    url: str, start: str, scope: str = "site", source: dict[str, Any] | None = None
+) -> bool:
     if url.startswith("mailto:") or url.startswith("tel:"):
         return scope == "contact"
     if is_asset_url(url):
@@ -360,7 +389,7 @@ def _keep_url(url: str, start: str, scope: str = "site") -> bool:
         return scope in {"listings", "products"} and not is_trap_url(url)
     if is_trap_url(url):
         return False
-    return True
+    return _path_allowed(url, source)
 
 
 def is_trap_url(url: str) -> bool:
@@ -370,6 +399,55 @@ def is_trap_url(url: str) -> bool:
         return True
     query = {key.lower() for key in parse_qs(parsed.query)}
     return bool(query & TRAP_QUERY_KEYS)
+
+
+NEXT_LINK_TEXT = re.compile(r"^\s*(?:next|next page|older|more results?)\b", re.IGNORECASE)
+REL_NEXT = re.compile(
+    r'<a\b[^>]*rel=["\'][^"\']*\bnext\b[^"\']*["\'][^>]*href=["\']([^"\']+)["\']',
+    re.IGNORECASE | re.DOTALL,
+)
+REL_NEXT_REV = re.compile(
+    r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*rel=["\'][^"\']*\bnext\b[^"\']*["\']',
+    re.IGNORECASE | re.DOTALL,
+)
+PAGE_QUERY = re.compile(r"([?&])page=(\d+)", re.IGNORECASE)
+
+
+def find_next_pages(doc: dict[str, Any], start: str, limit: int = 4) -> list[str]:
+    """Pagination URLs from a search-results page, for deeper discovery.
+
+    These are frontiers, not listing pages: crawling them surfaces more
+    listing links through the normal per-page extraction.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    base = normalize_url(start)
+
+    def add(href: str) -> None:
+        if not href or href in seen:
+            return
+        if href.startswith("/") and start:
+            href = urljoin(start, href)
+        if not href.startswith("http"):
+            return
+        href = normalize_url(href)
+        if href == base or href in seen:
+            return
+        seen.add(href)
+        found.append(href)
+
+    html = str(doc.get("html") or "")
+    for match in REL_NEXT.findall(html) + REL_NEXT_REV.findall(html):
+        add(match)
+    for text, href in MARKDOWN_LINK.findall(str(doc.get("markdown") or "")):
+        if NEXT_LINK_TEXT.match(text):
+            add(href)
+    page_match = PAGE_QUERY.search(start)
+    if page_match:
+        current = int(page_match.group(2))
+        for nxt in range(current + 1, current + 1 + limit):
+            add(PAGE_QUERY.sub(lambda m: f"{m.group(1)}page={nxt}", start, count=1))
+    return found[:limit]
 
 
 def challenge_reason(
@@ -424,6 +502,7 @@ def _collect_from_doc(
     intent = str(source.get("intent") or "")
     markdown = doc.get("markdown") or ""
     html = str(doc.get("html") or "")
+    raw_html = str(doc.get("raw_html") or doc.get("rawHtml") or "")
     meta_title = ""
     metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
     if isinstance(metadata, dict):
@@ -437,6 +516,8 @@ def _collect_from_doc(
             links=doc.get("links"),
             title=meta_title,
             intent=intent,
+            native_emails=doc.get("emails"),
+            native_phones=doc.get("phoneNumbers"),
         )
     if scope == "videos":
         return extract_videos(
@@ -455,6 +536,7 @@ def _collect_from_doc(
     return extract_listings(
         markdown=markdown,
         html=html,
+        raw_html=raw_html,
         links=doc.get("links"),
         patterns=_patterns(source, defaults),
         base_url=page_url or start,
@@ -562,7 +644,33 @@ def _plain_get(url: str) -> str:
         timeout=20.0,
     )
     response.raise_for_status()
-    return response.text[:2_000_000]
+    raw = response.content
+    # Some hosts serve .xml.gz sitemaps as raw gzip bytes (no Content-Encoding
+    # header), which httpx leaves compressed and the <loc> scan would miss.
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            pass
+    return raw.decode("utf-8", errors="ignore")[:2_000_000]
+
+
+def _fetch_sitemap_bodies(urls: list[str]) -> list[str]:
+    """Fetch sitemap files concurrently; order preserved, failures dropped."""
+    if not urls:
+        return []
+
+    def fetch(url: str) -> str | None:
+        try:
+            return _plain_get(url)
+        except httpx.HTTPError:
+            return None
+
+    if len(urls) == 1:
+        body = fetch(urls[0])
+        return [body] if body is not None else []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return [body for body in pool.map(fetch, urls) if body is not None]
 
 
 def sitemap_urls(start: str, limit: int = 200) -> list[str]:
@@ -598,11 +706,7 @@ def sitemap_urls(start: str, limit: int = 200) -> list[str]:
             found.append(url)
 
     direct: list[str] = []
-    for candidate in candidates:
-        try:
-            body = _plain_get(candidate)
-        except httpx.HTTPError:
-            continue
+    for body in _fetch_sitemap_bodies(candidates):
         if "<sitemapindex" in body.lower():
             group: list[str] = []
             for hit in SITEMAP_LOC.findall(body):
@@ -631,13 +735,7 @@ def sitemap_urls(start: str, limit: int = 200) -> list[str]:
     # Nested sitemaps carry the real page URLs, so they come first. Each file
     # gets a fair share of the budget so one large or irrelevant sitemap (Zillow's
     # mortgageapi) cannot crowd out the rest; a refill pass spends the remainder.
-    nested: list[str] = []
-    for child in picked:
-        try:
-            body = _plain_get(child)
-        except httpx.HTTPError:
-            continue
-        nested.append(body)
+    nested = _fetch_sitemap_bodies(picked)
     share = max(limit // max(len(nested), 1), 1)
     for body in nested:
         before = len(found)
@@ -752,6 +850,7 @@ def harvest_source(
     fingerprints: list[str] = []
     found_emails: dict[str, str] = {}
     found_phones: dict[str, str] = {}
+    pending_crawled: list[str] = []  # flushed in batches, not per page
     consecutive_challenges = 0
     consecutive_scrape_failures = 0
     halt_reason = ""
@@ -835,8 +934,14 @@ def harvest_source(
             seen_listings.add(url)
             emit({"type": "listing", "listing": record})
 
-    def publish_contacts(title: str, markdown: str, html: str) -> None:
-        found = collect_page_contacts(title=title, markdown=markdown, html=html)
+    def publish_contacts(title: str, markdown: str, html: str, doc: dict[str, Any] | None = None) -> None:
+        found = collect_page_contacts(
+            title=title,
+            markdown=markdown,
+            html=html,
+            native_emails=(doc or {}).get("emails"),
+            native_phones=(doc or {}).get("phoneNumbers"),
+        )
         changed = False
         for email in found["emails"]:
             if email not in found_emails:
@@ -867,6 +972,8 @@ def harvest_source(
             title=str(stored.get("title") or ""),
             markdown=record.get("markdown") or "",
             html=html,
+            native_emails=doc.get("emails"),
+            native_phones=doc.get("phoneNumbers"),
         )
         if contacts["emails"]:
             stored["emails"] = contacts["emails"]
@@ -935,11 +1042,14 @@ def harvest_source(
                 consecutive_challenges = 0
             return blocked
         reached_site = True
-        remember_crawled_url(url)
+        pending_crawled.append(url)
+        if len(pending_crawled) >= 10:
+            remember_crawled_urls(pending_crawled)
+            pending_crawled.clear()
         prior_crawled.add(crawled_key(url))
         consecutive_challenges = 0
         consecutive_scrape_failures = 0
-        publish_contacts(str(stored.get("title") or ""), record.get("markdown") or "", html)
+        publish_contacts(str(stored.get("title") or ""), record.get("markdown") or "", html, doc)
         if fingerprints.count(fingerprint) >= LOOP_REPEAT_LIMIT and len(record.get("markdown") or "") < 400:
             halt(f"Stopped: repeated page loop on {url}")
             return "loop"
@@ -947,6 +1057,7 @@ def harvest_source(
             markdown=record.get("markdown") or "",
             html=html,
             metadata=meta,
+            images=doc.get("images"),
         )
         match = next((item for item in listings.values() if normalize_url(item["url"]) == url), None)
         page_fields = listing_from_page(
@@ -954,6 +1065,7 @@ def harvest_source(
             title=str(stored.get("title") or ""),
             markdown=record.get("markdown") or "",
             html=html,
+            raw_html=str(doc.get("raw_html") or doc.get("rawHtml") or ""),
             metadata=meta,
         )
         if image:
@@ -964,7 +1076,7 @@ def harvest_source(
             merge_listing_fields(match, page_fields)
             if _listing_record(match, source) != _listing_record(before, source):
                 emit({"type": "listing", "listing": _listing_record(match, source)})
-        elif scope_name in {"site", "other"} and _keep_url(url, start, scope_name):
+        elif scope_name in {"site", "other"} and _keep_url(url, start, scope_name, source):
             publish_listings([page_fields])
         elif scope_name in {"listings", "products"} and _item_url(url, start, source, defaults):
             publish_listings([page_fields])
@@ -1127,13 +1239,25 @@ def harvest_source(
         return doc
 
     page_budget = max(0, int(crawl_limit or 0))
-    map_budget = page_budget if page_budget > 0 else max(1, int(map_limit or 1))
+    # Discovery and detail scraping are independent budgets: map should
+    # surface many candidate URLs even when only a few pages get scraped.
+    map_budget = max(1, int(map_limit or 1))
     if skip_crawled:
-        map_budget = min(200, max(map_budget, int(map_limit or 0), page_budget * 4, 40))
+        map_budget = min(200, max(map_budget, page_budget * 4, 40))
 
     scrape_formats = list(defaults.get("scrape_formats") or ["markdown", "links"])
     if "html" not in scrape_formats:
         scrape_formats.append("html")
+    # Firecrawl's html strips <script> tags; rawHtml keeps JSON-LD and
+    # embedded state JSON, which is where price/sqft/beds live.
+    if "rawHtml" not in scrape_formats and "raw_html" not in scrape_formats:
+        scrape_formats.append("rawHtml")
+    if "images" not in scrape_formats:
+        scrape_formats.append("images")
+    if str(source.get("scope") or "site") == "contact":
+        for native in ("emails", "phoneNumbers"):
+            if native not in scrape_formats:
+                scrape_formats.append(native)
     scrape_kwargs: dict[str, Any] = {
         "formats": scrape_formats,
         "timeout": timeout_ms,
@@ -1158,10 +1282,13 @@ def harvest_source(
         }
     )
     start_block = None
+    next_pages: list[str] = []
     try:
         doc = _doc_to_dict(scrape_page(start))
         meta = _metadata(doc)
         start_block = publish_page(start, doc, meta)
+        if start_block is None:
+            next_pages = find_next_pages(doc, start)
         consecutive_scrape_failures = 0
         emit(
             {
@@ -1349,12 +1476,24 @@ def harvest_source(
                     ]
                 )
 
+    if next_pages:
+        known = {crawled_key(item) for item in mapped_urls}
+        fresh_next = [href for href in next_pages if crawled_key(href) not in known]
+        if fresh_next:
+            mapped_urls.extend(fresh_next)
+            emit(
+                {
+                    "type": "log",
+                    "level": "ok",
+                    "message": f"Pagination discovery added {len(fresh_next)} result pages",
+                }
+            )
     if source.get("collect_pages"):
         publish_listings(
             [
                 {"url": href, "title": "", "source": "map"}
                 for href in mapped_urls
-                if _keep_url(href, start, str(source.get("scope") or "site"))
+                if _keep_url(href, start, str(source.get("scope") or "site"), source)
             ]
         )
 
@@ -1392,10 +1531,18 @@ def harvest_source(
         candidates: list[str] = []
         seen_candidates: set[str] = {crawled_key(start)}
         scope_name = str(source.get("scope") or "site")
+        # Pagination frontiers are search pages, not listing URLs, so they
+        # bypass the listing-pattern gate but still respect path filters.
+        frontier_keys = {crawled_key(href) for href in next_pages}
         for href in list(listings) + mapped_urls:
             cleaned = href.split("#", 1)[0]
             key = crawled_key(cleaned)
-            if key in seen_candidates or not _crawl_url(cleaned, start, source, defaults):
+            if key in seen_candidates:
+                continue
+            if key not in frontier_keys:
+                if not _crawl_url(cleaned, start, source, defaults):
+                    continue
+            elif not _keep_url(cleaned, start, str(source.get("scope") or "site"), source):
                 continue
             seen_candidates.add(key)
             candidates.append(cleaned)
@@ -1453,6 +1600,18 @@ def harvest_source(
                 publish_page(href, doc, meta)
                 crawled += 1
                 consecutive_scrape_failures = 0
+                # Second-order discovery: listings found on this page join
+                # the queue (still bounded by page_budget), so a results
+                # page scraped mid-run yields its detail pages too.
+                for discovered in list(listings):
+                    cleaned_new = discovered.split("#", 1)[0]
+                    new_key = crawled_key(cleaned_new)
+                    if new_key in seen_candidates:
+                        continue
+                    if not _crawl_url(cleaned_new, start, source, defaults):
+                        continue
+                    seen_candidates.add(new_key)
+                    candidates.append(cleaned_new)
                 if halt_reason:
                     emit(
                         {
@@ -1494,6 +1653,9 @@ def harvest_source(
             if crawl_blocked:
                 mark_site_unreachable()
 
+    if pending_crawled:
+        remember_crawled_urls(pending_crawled)
+        pending_crawled.clear()
     align_listing_fields(list(listings.values()))
     records = [_listing_record(item, source) for item in listings.values()]
     scope_name = str(source.get("scope") or "site")

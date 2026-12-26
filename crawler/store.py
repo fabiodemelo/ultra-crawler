@@ -94,15 +94,27 @@ def load_crawled_urls() -> set[str]:
 
 
 def remember_crawled_url(url: str) -> None:
-    key = crawled_key(url)
-    if not key:
+    remember_crawled_urls([url])
+
+
+def remember_crawled_urls(urls: Any) -> None:
+    """Persist several crawled URLs in one lock + write.
+
+    The per-page version rewrote the whole sorted JSON file on every page;
+    batching keeps a 40-page crawl to a handful of writes.
+    """
+    keys = {crawled_key(str(url)) for url in urls or []}
+    keys.discard("")
+    if not keys:
         return
     with _crawled_guard():
-        urls = _read_crawled_urls()
-        if urls is None or key in urls:
+        existing = _read_crawled_urls()
+        if existing is None:
             return
-        urls.add(key)
-        write_json(crawled_path(), {"urls": sorted(urls)})
+        if keys <= existing:
+            return
+        existing |= keys
+        write_json(crawled_path(), {"urls": sorted(existing)})
 
 
 def write_json(path: Path, payload: Any) -> None:

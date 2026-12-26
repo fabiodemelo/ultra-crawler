@@ -443,7 +443,7 @@ def _run_harvest(payload: CrawlRequest) -> None:
             (
                 max(payload.map_limit, payload.crawl_limit, 40)
                 if payload.skip_crawled
-                else min(payload.map_limit, max(payload.crawl_limit, 1))
+                else payload.map_limit
             ),
             on_event=_handle_event,
             should_stop=state.stop.is_set,
