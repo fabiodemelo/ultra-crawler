@@ -9,8 +9,8 @@ import sys
 
 parts = json.load(open(sys.argv[1]))  # header, css and burger script from the CloudUp page
 out = sys.argv[2]
-DMG = "Ultra-Web-Crawler-1.76.dmg"
-V = "176"
+DMG = "Ultra-Web-Crawler-1.83.dmg"
+V = "183"
 
 css_extra = """
 :root { --accent:#f57d05; --accent2:#ffab5e; }
