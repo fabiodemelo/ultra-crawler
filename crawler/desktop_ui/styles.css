@@ -511,7 +511,26 @@ body.running .engine-core {
   color: var(--accent);
   border-color: var(--accent);
   background: rgba(255, 122, 61, 0.16);
-  animation: group-scan-pulse 1.4s ease-in-out infinite;
+  z-index: 0;
+}
+/* Spinning accent ring while the group scan runs. */
+.group-scan.running::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  z-index: -1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 200deg,
+    var(--accent) 340deg,
+    transparent 360deg
+  );
+  animation: group-scan-spin 0.9s linear infinite;
+}
+@keyframes group-scan-spin {
+  to { transform: rotate(360deg); }
 }
 @keyframes group-scan-pulse {
   0%,
