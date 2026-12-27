@@ -109,6 +109,9 @@ LABEL_ALIASES = {
     "list price": "price",
     "asking": "price",
     "rent": "price",
+    "opening bid": "price",
+    "opening price": "price",
+    "property address": "location",
     "location": "location",
     "address": "location",
     "city": "location",
@@ -263,7 +266,12 @@ def extract_listings(
             if not any(ch.isdigit() for ch in title) and "," not in title:
                 return
             segments = [part for part in urlparse(url).path.split("/") if part]
-            if len(segments) < 2 or segments[-1].lower().rstrip(".html") in _NAV_LAST_SEGMENTS:
+            # Single-segment detail pages (PRC.aspx?key=123) are fine when
+            # the query carries an identifier; plain nav paths are not.
+            has_query_id = any(re.search(r"\d", value) for values in parse_qs(urlparse(url).query).values() for value in values)
+            if segments[-1].lower().rstrip(".html") in _NAV_LAST_SEGMENTS:
+                return
+            if len(segments) < 2 and not has_query_id:
                 return
         current = found.get(url)
         clean_title = useful_title(title)
@@ -926,7 +934,7 @@ def listing_id(url: str) -> str:
     # Prefer a query identifier over the last path segment: assessor pages
     # (PropertyQuery.aspx?STRAP=...) would otherwise all share one id and
     # collapse in the index.
-    for key in ("casenumber", "strap", "parcel", "parcelid", "propertyid", "bidid", "id"):
+    for key in ("casenumber", "strap", "parcel", "parcelid", "propertyid", "bidid", "key", "folio", "id"):
         values = query.get(key)
         if values and values[0]:
             return values[0]

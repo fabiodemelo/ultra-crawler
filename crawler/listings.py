@@ -982,7 +982,10 @@ def harvest_source(
                 item.get("source") in {"html", "card", "markdown"}
                 and useful_title(item.get("title") or "")
                 and _host(item["url"]) != _host(start)
-                and len([p for p in urlparse(item["url"]).path.split("/") if p]) >= 2
+                and (
+                    len([p for p in urlparse(item["url"]).path.split("/") if p]) >= 2
+                    or any(re.search(r"\d", v) for values in parse_qs(urlparse(item["url"]).query).values() for v in values)
+                )
                 and _keep_url(item["url"], start, str(source.get("scope") or "site"), source)
             ):
                 # External original linked from a titled card (county index
