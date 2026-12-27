@@ -1170,14 +1170,29 @@ def _frozen_app_path() -> Path | None:
     return None
 
 
+# The repo is private, so unauthenticated GitHub API calls 404. The public
+# update feed on demelos.com (server/api/lib/releases.php) lists the newest
+# DMG in the public web root; GitHub is only a fallback if it goes public.
+DEMELOS_RELEASES_API = "https://www.demelos.com/tools/ultracrawler/api/v1/releases/latest"
+
+
 def _release_latest() -> dict[str, Any] | None:
-    """Newest GitHub release: version tag and its .dmg asset URL."""
+    """Newest published release: version, tag, and its .dmg download URL."""
+    try:
+        resp = httpx.get(DEMELOS_RELEASES_API, timeout=20, follow_redirects=True)
+        resp.raise_for_status()
+        data = resp.json()
+        version = str(data.get("version") or "").strip()
+        if version and str(data.get("dmg_url") or "").startswith("http"):
+            return {"version": version, "tag": data.get("tag") or f"v{version}", "dmg_url": data["dmg_url"]}
+    except (httpx.HTTPError, ValueError):
+        pass
     try:
         resp = httpx.get(
             GITHUB_RELEASES_API,
             timeout=20,
             follow_redirects=True,
-            headers={"Accept": "application/vnd.github+json"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "Ultra-Web-Crawler"},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -1219,11 +1234,17 @@ def update_check() -> dict[str, Any]:
         release = _release_latest()
         if not release or not release["version"]:
             return {"ok": True, "repo": False, "available": False, "version": __version__}
+        def _ver_tuple(text: str) -> tuple[int, ...]:
+            try:
+                return tuple(int(part) for part in str(text).lstrip("v").split(".") if part.isdigit())
+            except (TypeError, ValueError):
+                return (0,)
+
         return {
             "ok": True,
             "repo": True,
             "mode": "release",
-            "available": release["version"] != __version__,
+            "available": _ver_tuple(release["version"]) > _ver_tuple(__version__),
             "version": __version__,
             "remote_version": release["version"],
         }

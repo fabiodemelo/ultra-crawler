@@ -13,6 +13,7 @@ require __DIR__ . '/lib/core.php';
 require __DIR__ . '/lib/security.php';
 require __DIR__ . '/lib/license.php';
 require __DIR__ . '/lib/mail.php';
+require __DIR__ . '/lib/releases.php';
 
 set_error_handler(static function (int $no, string $msg, string $file, int $line): bool {
     if (!(error_reporting() & $no)) {
@@ -25,6 +26,7 @@ set_error_handler(static function (int $no, string $msg, string $file, int $line
 const ROUTES = [
     'license/start'      => ['POST' => 'h_license_start'],
     'license/finish'     => ['POST' => 'h_license_finish'],
+    'releases/latest'    => ['GET'  => 'h_releases_latest'],
     'test/reset-limits'  => ['POST' => 'h_test_reset_limits'],
 ];
 
