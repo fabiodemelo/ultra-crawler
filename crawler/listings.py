@@ -1128,6 +1128,7 @@ def harvest_source(
             html=html,
             metadata=meta,
             images=doc.get("images"),
+            base_url=url,
         )
         match = next((item for item in listings.values() if normalize_url(item["url"]) == url), None)
         page_fields = listing_from_page(
@@ -1842,6 +1843,7 @@ def harvest_source(
                 html=html,
                 metadata=meta,
                 images=doc.get("images"),
+                base_url=url,
             )
             page_fields = listing_from_page(
                 url=url,

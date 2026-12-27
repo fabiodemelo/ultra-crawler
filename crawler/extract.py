@@ -647,6 +647,7 @@ def extract_listing_image(
     html: str = "",
     metadata: dict[str, Any] | None = None,
     images: Any = None,
+    base_url: str = "",
 ) -> str:
     """Pick a public photo URL from scrape metadata, HTML, or markdown."""
     meta = metadata or {}
@@ -667,6 +668,33 @@ def extract_listing_image(
     for href in MARKDOWN_IMAGE.findall(markdown or ""):
         if _usable_image(href):
             return href
+    # Last resort: first real photo <img> in the HTML. Assessors and
+    # auction sites are full of UI icons, so require a photo hint or a
+    # hash-like filename instead of taking the first <img> on the page.
+    ui_bits = (
+        "logo", "icon", "blank", "spacer", "pixel", "1x1", "banner", ".svg",
+        "info", "button", "arrow", "close", "navigate", "minus", "plus",
+        "report", "chevron", "dropdown", "calendar", "clock", "search",
+        "user", "lock", "check", "email", "phone", "facebook", "twitter",
+        "instagram", "youtube", "badge", "flag", "pin",
+    )
+    photo_hints = ("photo", "image", "img", "picture", "gallery", "upload", "media")
+    for src in re.findall(r'<img\b[^>]+src=["\']([^"\']+)["\']', html or "", re.I):
+        src = unescape(src)
+        if src.startswith("data:"):
+            continue
+        lowered = src.lower()
+        if any(bit in lowered for bit in ui_bits):
+            continue
+        # Hints must match the filename itself: every URL here lives under
+        # /images/, which would otherwise satisfy the "img" hint for icons.
+        filename = lowered.rsplit("/", 1)[-1]
+        stem = filename.rsplit(".", 1)[0]
+        if not any(hint in filename for hint in photo_hints) and len(stem) < 16:
+            continue
+        resolved = urljoin(base_url, src) if base_url and src.startswith("/") else src
+        if _usable_image(resolved):
+            return resolved.strip()
     return ""
 
 
@@ -894,9 +922,14 @@ def extract_linkedin(
 
 def listing_id(url: str) -> str:
     parsed = urlparse(url)
-    query = parse_qs(parsed.query)
-    if query.get("caseNumber"):
-        return query["caseNumber"][0]
+    query = {key.lower(): values for key, values in parse_qs(parsed.query).items()}
+    # Prefer a query identifier over the last path segment: assessor pages
+    # (PropertyQuery.aspx?STRAP=...) would otherwise all share one id and
+    # collapse in the index.
+    for key in ("casenumber", "strap", "parcel", "parcelid", "propertyid", "bidid", "id"):
+        values = query.get(key)
+        if values and values[0]:
+            return values[0]
     path = parsed.path.rstrip("/")
     return path.rsplit("/", 1)[-1] if path else url
 
@@ -1069,8 +1102,13 @@ def merge_listing_fields(target: dict[str, str], incoming: dict[str, str]) -> No
     incoming_title = normalize_title_text(incoming.get("title") or "")
     page_title = incoming.get("title_kind") == "page" and incoming_title and not is_cta_title(incoming_title)
     if page_title:
-        target["title"] = incoming_title
-        target["title_kind"] = "page"
+        # A detail page's own title wins, unless it is a generic portal name
+        # ("Online Parcel Inquiry") and the existing title is specific
+        # (a parcel number or street address).
+        existing = target.get("title") or ""
+        if not existing or any(ch.isdigit() for ch in incoming_title) or not any(ch.isdigit() for ch in existing):
+            target["title"] = incoming_title
+            target["title_kind"] = "page"
     elif target.get("title_kind") != "page" and better_title(
         target.get("title") or "", incoming_title, target.get("url") or ""
     ):
@@ -1080,6 +1118,12 @@ def merge_listing_fields(target: dict[str, str], incoming: dict[str, str]) -> No
             continue
         text = str(value or "").strip()
         current = str(target.get(key) or "").strip()
+        if page_title and key in {"price", "location", "beds", "baths", "sqft", "date", "status", "image"}:
+            # Detail pages are authoritative for their own fields: a price
+            # scraped from a shared table window must not block the real one.
+            if text:
+                target[key] = text
+            continue
         if key == "description" and text:
             weak = (
                 not current
@@ -1350,7 +1394,7 @@ def listing_from_page(
         "source": "page",
         "title_kind": "page" if page_title else "",
     }
-    image = extract_listing_image(markdown=markdown, html=html, metadata=meta)
+    image = extract_listing_image(markdown=markdown, html=html, metadata=meta, base_url=url)
     if image:
         record["image"] = image
     record.update(fields_from_text(f"{page_title}\n{description}\n{markdown or ''}"))

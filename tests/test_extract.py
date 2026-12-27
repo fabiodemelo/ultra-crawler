@@ -123,6 +123,56 @@ class RawHtmlCardsTests(unittest.TestCase):
         self.assertEqual(found[0].get("image"), "https://ex.test/photo.jpg")
 
 
+class ListingIdTests(unittest.TestCase):
+    def test_query_identifier_preferred_over_path_segment(self):
+        self.assertEqual(
+            extract.listing_id("http://www.leepa.org/Scripts/PropertyQuery/PropertyQuery.aspx?STRAP=01-45-27-L1-05030.0130"),
+            "01-45-27-L1-05030.0130")
+        self.assertEqual(
+            extract.listing_id("https://ex.test/propertydetails?caseNumber=495-894386"),
+            "495-894386")
+        self.assertEqual(
+            extract.listing_id("https://www.zillow.com/homedetails/123-Main-St/12345_zpid"),
+            "12345_zpid")
+
+
+class DetailAuthorityTests(unittest.TestCase):
+    def test_detail_page_overrides_table_price_but_keeps_specific_title(self):
+        target = {"url": "https://ex.test/detail/1", "title": "01-45-27-L1-05030.0130",
+                  "price": "$26,901.04", "location": ""}
+        incoming = {"url": target["url"], "title": "Online Parcel Inquiry | Lee County Property Appraiser",
+                    "title_kind": "page", "price": "$2,608.57", "location": "LEHIGH ACRES, FL"}
+        extract.merge_listing_fields(target, incoming)
+        self.assertEqual(target["price"], "$2,608.57")
+        self.assertEqual(target["location"], "LEHIGH ACRES, FL")
+        self.assertEqual(target["title"], "01-45-27-L1-05030.0130")
+
+    def test_detail_page_title_wins_when_specific(self):
+        target = {"url": "https://ex.test/detail/1", "title": "", "price": ""}
+        incoming = {"url": target["url"], "title": "123 Main St, Springfield, IL",
+                    "title_kind": "page", "price": "950000"}
+        extract.merge_listing_fields(target, incoming)
+        self.assertEqual(target["title"], "123 Main St, Springfield, IL")
+
+    def test_image_fallback_resolves_relative_html_img(self):
+        image = extract.extract_listing_image(
+            html='<img src="/images/ReportWithNumbersInfo32.png"><img src="/photos/9f3ac2d1e4b5c6d7.jpg">',
+            base_url="http://www.leepa.org/Scripts/PropertyQuery/PropertyQuery.aspx")
+        self.assertEqual(image, "http://www.leepa.org/photos/9f3ac2d1e4b5c6d7.jpg")
+
+    def test_image_fallback_takes_tax_map_image(self):
+        image = extract.extract_listing_image(
+            html='<img src="/images/help2_32.png">'
+                 '<img src="https://gissvr.leepa.org/TaxMapImage/TaxMapImage.aspx?FolioID=10397351&amp;w=387&amp;h=290">',
+            base_url="http://www.leepa.org/Scripts/PropertyQuery/PropertyQuery.aspx")
+        self.assertIn("TaxMapImage", image or "")
+
+    def test_image_fallback_skips_blank_spacers(self):
+        image = extract.extract_listing_image(
+            html='<img src="/CORE/Images/Common/blank.gif">', base_url="https://ex.test/")
+        self.assertEqual(image, "")
+
+
 class FieldExtractionTests(unittest.TestCase):
     def test_sqft_variants(self):
         self.assertEqual(extract.fields_from_text("1,450 sqft")["sqft"], "1,450")
