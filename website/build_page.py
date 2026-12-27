@@ -4,6 +4,7 @@ Usage:
   python3 website/build_page.py website/parts.json out/index.html
 """
 import json
+import os
 import sys
 
 parts = json.load(open(sys.argv[1]))  # header, css and burger script from the CloudUp page
@@ -303,5 +304,13 @@ document.querySelectorAll('.shot img, .hero-shot img').forEach(function (img) {{
 </body>
 </html>
 """
+# GlobalUX tag and the demelos.com cookie banner, copied from the live site (it runs outside WordPress).
+tracking = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracking")
+for snippet, mark in (("head", "</head>"), ("footer", "</footer>"), ("body-end", "</body>")):
+    if page.count(mark) != 1:
+        raise SystemExit(f"expected one {mark} in the page")
+    with open(os.path.join(tracking, f"{snippet}.html")) as f:
+        page = page.replace(mark, f.read() + mark)
+
 open(out, "w").write(page)
 print("wrote", out, len(page))
