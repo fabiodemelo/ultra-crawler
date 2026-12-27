@@ -651,7 +651,7 @@ PLAIN_HEADERS = {
 }
 
 
-def _plain_doc(url: str) -> dict[str, Any] | None:
+def _plain_doc(url: str, timeout: float = 25.0) -> dict[str, Any] | None:
     """Bypass fast path: fetch server-rendered HTML directly, no browser.
 
     Many listing sites (Zillow included) ship their data in __NEXT_DATA__ /
@@ -662,7 +662,7 @@ def _plain_doc(url: str) -> dict[str, Any] | None:
     the engine.
     """
     try:
-        response = httpx.get(url, headers=PLAIN_HEADERS, follow_redirects=True, timeout=25.0)
+        response = httpx.get(url, headers=PLAIN_HEADERS, follow_redirects=True, timeout=timeout)
     except httpx.HTTPError:
         return None
     if response.status_code in CHALLENGE_STATUS or response.status_code >= 400:
@@ -1236,10 +1236,14 @@ def harvest_source(
             time.sleep(1.5)
         return True
 
-    def _plain_substantive(plain: dict[str, Any], url: str) -> bool:
+    def _plain_substantive(plain: dict[str, Any], url: str, detail: bool = False) -> bool:
         # A thin JS shell (HUD's search page) is a worse doc than the
         # browser render. Only accept the plain fetch when it actually
-        # carries listing links or substantial body text.
+        # carries listing links or substantial body text. Detail pages
+        # legitimately have few outbound links, so accept any plain doc
+        # that passed _plain_doc's wall/thin checks.
+        if detail:
+            return True
         if str(source.get("scope") or "site") in {"listings", "products"}:
             resolved = [
                 urljoin(url, link) if link.startswith("/") else link
@@ -1252,6 +1256,8 @@ def harvest_source(
     def _thin_doc(doc_dict: dict[str, Any]) -> bool:
         # The engine returned a soft-wall shell (status 200, no real content).
         # A plain GET often has the server-rendered page the browser missed.
+        if _bot_wall_doc(doc_dict):
+            return True
         if str(source.get("scope") or "site") in {"listings", "products"}:
             links = list(flatten_links(doc_dict.get("links")))
             links += [href for _, href in MARKDOWN_LINK.findall(str(doc_dict.get("markdown") or ""))]
@@ -1259,7 +1265,10 @@ def harvest_source(
             return hits < 3
         return len(str(doc_dict.get("markdown") or "")) < 300
 
-    def scrape_page(url: str, fresh: bool = False, retries_left: int = 2) -> Any:
+    def scrape_page(
+        url: str, fresh: bool = False, retries_left: int = 2, detail: bool = False,
+        timeout_override: int | None = None,
+    ) -> Any:
         if bypass and not fresh:
             # Per-host wall cooldown: a walled host stays walled for a while;
             # waiting beats hammering it with more requests.
@@ -1282,11 +1291,13 @@ def harvest_source(
                         if stopped():
                             raise CrawlStopped()
                         time.sleep(min(0.5, deadline - time.time()))
-                plain = _plain_doc(url)
-                if plain is not None and _plain_substantive(plain, url):
+                plain = _plain_doc(url, timeout=12.0 if detail else 25.0)
+                if plain is not None and _plain_substantive(plain, url, detail):
                     emit({"type": "log", "level": "ok", "message": f"Bypass: plain fetch read {url}"})
                     return plain
         kwargs = dict(scrape_kwargs)
+        if timeout_override:
+            kwargs["timeout"] = timeout_override
         if fresh:
             # Bypass: force a live render so a retry is not served the cached
             # wall document the first attempt just hit.
@@ -1309,13 +1320,16 @@ def harvest_source(
             message = str(exc)
             lowered = message.lower()
             if any(bit in lowered for bit in ("403", "429", "captcha", "challenge", "blocked")):
-                fallback = fetch_via_stealth(url)
-                if fallback is not None:
-                    return fallback
-                if stealth_unusable() and wall_cooldown():
-                    if stopped():
-                        raise CrawlStopped()
-                    return scrape_page(url, fresh=True, retries_left=retries_left)
+                if not detail:
+                    fallback = fetch_via_stealth(url)
+                    if fallback is not None:
+                        return fallback
+                    if stealth_unusable() and wall_cooldown():
+                        if stopped():
+                            raise CrawlStopped()
+                        return scrape_page(url, fresh=True, retries_left=retries_left)
+                # Detail pages skip the slow stealth/cooldown path; the
+                # phase-2 wall retry handles them with a single wait.
                 raise
             # Engine process gone (connection refused / max retries): restart
             # it and retry the page once with a fresh client.
@@ -1369,10 +1383,10 @@ def harvest_source(
                             raise CrawlStopped()
                         time.sleep(min(0.5, deadline - time.time()))
                 plain = _plain_doc(url)
-                if plain is not None and _plain_substantive(plain, url):
+                if plain is not None and _plain_substantive(plain, url, detail):
                     emit({"type": "log", "level": "ok", "message": f"Engine render was thin; plain fetch read {url}"})
                     return plain
-        if _bot_wall_doc(doc_dict):
+        if _bot_wall_doc(doc_dict) and not detail:
             fallback = fetch_via_stealth(url)
             if fallback is not None:
                 return fallback
@@ -1880,20 +1894,44 @@ def harvest_source(
                     }
                 )
                 try:
-                    doc = _doc_to_dict(scrape_page(url))
+                    doc = _doc_to_dict(scrape_page(url, detail=True, timeout_override=30_000))
                 except CrawlStopped:
                     raise
                 except Exception as exc:
                     detail_failures += 1
                     errors.append(f"detail: {exc}")
                     emit({"type": "error", "stage": "detail", "message": str(exc)})
-                    if detail_failures >= fail_limit:
+                    if detail_failures >= min(fail_limit, 3):
                         emit(
                             {"type": "log", "level": "warn",
                              "message": "Detail enrichment stopped after repeated failures"}
                         )
                         break
                     continue
+                if _bot_wall_doc(doc):
+                    # IP-level flags decay in under a minute. Wait once and
+                    # re-fetch instead of dropping the listing's photo.
+                    emit({"type": "log", "level": "warn",
+                          "message": f"Detail page walled, cooling down 20s then retrying {url}"})
+                    deadline = time.time() + 20.0
+                    while time.time() < deadline:
+                        if stopped():
+                            raise CrawlStopped()
+                        time.sleep(min(1.0, deadline - time.time()))
+                    try:
+                        doc = _doc_to_dict(scrape_page(url, detail=True, timeout_override=30_000))
+                    except CrawlStopped:
+                        raise
+                    except Exception as exc:
+                        detail_failures += 1
+                        errors.append(f"detail: {exc}")
+                        emit({"type": "error", "stage": "detail", "message": str(exc)})
+                        continue
+                    if _bot_wall_doc(doc):
+                        detail_failures += 1
+                        errors.append(f"detail: bot wall on {url}")
+                        emit({"type": "error", "stage": "detail", "message": f"Bot wall on {url}, photo not fetched"})
+                        continue
                 enrich_listing(url, doc, _metadata(doc))
                 detail_scraped += 1
                 detail_failures = 0
