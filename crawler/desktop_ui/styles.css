@@ -429,16 +429,16 @@ body.running .engine-core {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 6px 8px;
+  min-height: 30px;
+  padding: 3px 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
   color: var(--text);
-  font: 600 12px var(--font);
+  font: 600 14px var(--font);
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -468,15 +468,15 @@ body.running .engine-core {
 .group-header-chevron {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
   color: var(--muted);
   transition: transform 0.15s ease;
 }
 .group-header-chevron svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .group-header.expanded .group-header-chevron {
   transform: rotate(90deg);
@@ -484,28 +484,33 @@ body.running .engine-core {
 }
 .group-scan {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--text);
   cursor: pointer;
   padding: 0;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 .group-scan svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  transform: translateX(1px); /* optically center the triangle */
 }
 .group-scan:hover,
 .group-scan:focus-visible {
   color: var(--accent);
-  background: rgba(255, 122, 61, 0.12);
+  border-color: var(--accent);
+  background: rgba(255, 122, 61, 0.14);
 }
 .group-scan.running {
   color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(255, 122, 61, 0.16);
   animation: group-scan-pulse 1.4s ease-in-out infinite;
 }
 @keyframes group-scan-pulse {
@@ -519,9 +524,9 @@ body.running .engine-core {
 }
 .group-header-count {
   flex: 0 0 auto;
-  min-width: 1.4em;
+  min-width: 1.6em;
   color: var(--muted);
-  font: 600 11px var(--font);
+  font: 600 13px var(--font);
   text-align: right;
 }
 .group-sites {
