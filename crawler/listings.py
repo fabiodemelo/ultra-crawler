@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import json
 import random
 from concurrent.futures import ThreadPoolExecutor
 import re
@@ -13,7 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
 import httpx
 from firecrawl import Firecrawl
@@ -448,6 +449,19 @@ def find_next_pages(doc: dict[str, Any], start: str, limit: int = 4) -> list[str
         current = int(page_match.group(2))
         for nxt in range(current + 1, current + 1 + limit):
             add(PAGE_QUERY.sub(lambda m: f"{m.group(1)}page={nxt}", start, count=1))
+    # Zillow-style searches paginate inside the searchQueryState JSON blob.
+    state_match = re.search(r"[?&]searchQueryState=([^&#]+)", start)
+    if state_match:
+        try:
+            state = json.loads(unquote(state_match.group(1)))
+            if isinstance(state, dict):
+                for nxt in range(2, 2 + limit):
+                    paged = json.loads(json.dumps(state))
+                    paged["pagination"] = {"pageNumber": nxt}
+                    encoded = quote(json.dumps(paged, separators=(",", ":")), safe="")
+                    add(start[: state_match.start(1)] + encoded + start[state_match.end(1):])
+        except (json.JSONDecodeError, ValueError):
+            pass
     return found[:limit]
 
 
@@ -1257,7 +1271,7 @@ def harvest_source(
             return hits >= 3
         return len(plain.get("markdown") or "") >= 2000
 
-    def _thin_doc(doc_dict: dict[str, Any]) -> bool:
+    def _thin_doc(doc_dict: dict[str, Any], detail: bool = False) -> bool:
         # The engine returned a soft-wall shell (status 200, no real content).
         # A plain GET often has the server-rendered page the browser missed.
         if _bot_wall_doc(doc_dict):
@@ -1266,28 +1280,32 @@ def harvest_source(
             links = list(flatten_links(doc_dict.get("links")))
             links += [href for _, href in MARKDOWN_LINK.findall(str(doc_dict.get("markdown") or ""))]
             hits = sum(1 for link in links if matches_any(link, _patterns(source, defaults)))
-            return hits < 3
+            # A search page should carry many cards; a detail page few.
+            return hits < (3 if detail else 10)
         return len(str(doc_dict.get("markdown") or "")) < 300
 
     def scrape_page(
         url: str, fresh: bool = False, retries_left: int = 2, detail: bool = False,
         timeout_override: int | None = None,
     ) -> Any:
-        if bypass and not fresh:
-            # Per-host wall cooldown: a walled host stays walled for a while;
-            # waiting beats hammering it with more requests.
-            until = host_wall_until.get(_host(url), 0.0)
-            if until > time.time():
-                emit({"type": "log", "level": "warn",
-                      "message": f"Cooling down for {_host(url)} ({until - time.time():.0f}s)"})
-                deadline = until
-                while time.time() < deadline:
-                    if stopped():
-                        raise CrawlStopped()
-                    time.sleep(min(1.0, deadline - time.time()))
-            # IP-level throttling is intermittent: a plain fetch that is
-            # walled once often succeeds after a short backoff. Try up to
-            # three times before falling back to the browser engines.
+        # Plain HTTP first for listing/product scopes: server-rendered pages
+        # (Zillow, HUD) carry the full card list in the initial response,
+        # while the browser render often stops at the first viewport batch.
+        # IP-level throttling is intermittent, so retry up to three times
+        # before falling back to the browser engines.
+        if not fresh and (bypass or str(source.get("scope") or "site") in {"listings", "products"}):
+            if bypass:
+                # Per-host wall cooldown: a walled host stays walled for a
+                # while; waiting beats hammering it with more requests.
+                until = host_wall_until.get(_host(url), 0.0)
+                if until > time.time():
+                    emit({"type": "log", "level": "warn",
+                          "message": f"Cooling down for {_host(url)} ({until - time.time():.0f}s)"})
+                    deadline = until
+                    while time.time() < deadline:
+                        if stopped():
+                            raise CrawlStopped()
+                        time.sleep(min(1.0, deadline - time.time()))
             for attempt, delay in enumerate((0.0, 2.0, 5.0)):
                 if delay:
                     deadline = time.time() + delay
@@ -1297,8 +1315,15 @@ def harvest_source(
                         time.sleep(min(0.5, deadline - time.time()))
                 plain = _plain_doc(url, timeout=12.0 if detail else 25.0)
                 if plain is not None and _plain_substantive(plain, url, detail):
-                    emit({"type": "log", "level": "ok", "message": f"Bypass: plain fetch read {url}"})
+                    emit({"type": "log", "level": "ok", "message": f"Plain fetch read {url}"})
                     return plain
+        if not fresh and host_wall_until.get(_host(url), 0.0) > time.time():
+            # Host already walled this run: a plain GET is cheaper than
+            # another browser render that is likely to wall again.
+            plain = _plain_doc(url, timeout=12.0 if detail else 25.0)
+            if plain is not None and _plain_substantive(plain, url, detail):
+                emit({"type": "log", "level": "ok", "message": f"Host walled; plain fetch read {url}"})
+                return plain
         kwargs = dict(scrape_kwargs)
         if timeout_override:
             kwargs["timeout"] = timeout_override
@@ -1378,7 +1403,7 @@ def harvest_source(
                 return scrape_page(url, fresh=True, retries_left=retries_left)
             raise
         doc_dict = _doc_to_dict(doc)
-        if not bypass and _thin_doc(doc_dict):
+        if not bypass and _thin_doc(doc_dict, detail=detail):
             for attempt, delay in enumerate((0.0, 2.0)):
                 if delay:
                     deadline = time.time() + delay
@@ -1602,8 +1627,10 @@ def harvest_source(
 
     # Sitemap rescue: always in bypass mode, and for any run where the start
     # page itself could not be read (timeout, 502), so one slow page cannot
-    # wipe the whole listing inventory.
-    if not stopped() and (bypass or start_block is None):
+    # wipe the whole listing inventory. Never for a filtered search
+    # (searchQueryState): the search page is the source of truth and the
+    # sitemap is a global index that would flood it with unrelated listings.
+    if not stopped() and (bypass or start_block is None) and "searchQueryState" not in start:
         try:
             sitemap_hits = run_interruptible(
                 lambda: sitemap_urls(start, limit=max(map_budget, 100)), stopped
@@ -1878,6 +1905,7 @@ def harvest_source(
             }
         )
         detail_failures = 0
+        detail_wall_retries = 0
         try:
             for item in queue:
                 if stopped() or detail_scraped >= detail_limit:
@@ -1914,8 +1942,16 @@ def harvest_source(
                         break
                     continue
                 if _bot_wall_doc(doc):
+                    host_wall_until[_host(url)] = time.time() + 60.0
                     # IP-level flags decay in under a minute. Wait once and
-                    # re-fetch instead of dropping the listing's photo.
+                    # re-fetch instead of dropping the listing's photo, but
+                    # only while the host has not walled repeatedly.
+                    if detail_wall_retries >= 2:
+                        detail_failures += 1
+                        errors.append(f"detail: bot wall on {url}")
+                        emit({"type": "error", "stage": "detail", "message": f"Bot wall on {url}, photo not fetched"})
+                        continue
+                    detail_wall_retries += 1
                     emit({"type": "log", "level": "warn",
                           "message": f"Detail page walled, cooling down 20s then retrying {url}"})
                     deadline = time.time() + 20.0

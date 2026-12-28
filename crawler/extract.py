@@ -312,6 +312,11 @@ def extract_listings(
         current = found.get(normalize_url(item["url"]))
         if current is not None:
             merge_listing_fields(current, item)
+    for item in embedded_state_listings(raw_html or html or "", base_url):
+        add(item["url"], item.get("title") or "", "state", force=True)
+        current = found.get(normalize_url(item["url"]))
+        if current is not None:
+            merge_listing_fields(current, item)
     listings = list(found.values())
     enrich_listings(listings, markdown=markdown, html=html, page_url=base_url)
     return align_listing_fields(listings)
@@ -620,6 +625,85 @@ def embedded_state_fields(html: str, url: str = "") -> dict[str, str]:
         if len(fields) >= 6:
             break
     return {key: value for key, value in fields.items() if value}
+
+
+_STATE_URL_KEYS = ("detailUrl", "detail_url", "url", "href", "link", "canonicalUrl")
+_STATE_FIELD_KEYS = ("price", "address", "imgSrc", "image", "photo", "bedrooms", "beds", "bathrooms", "baths", "livingArea", "sqft", "squareFeet")
+
+
+def _state_result_record(node: dict[str, Any], base_url: str) -> dict[str, str] | None:
+    """A listing record from one embedded-state result dict, or None."""
+    url = ""
+    for key in _STATE_URL_KEYS:
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            url = value.strip()
+            break
+    if not url:
+        return None
+    if url.startswith("/") and base_url:
+        url = urljoin(base_url, url)
+    if not url.startswith("http"):
+        return None
+    if not any(key in node for key in _STATE_FIELD_KEYS):
+        return None
+    record: dict[str, str] = {"url": normalize_url(url), "source": "state"}
+    title = node.get("address") or node.get("name") or node.get("title")
+    if isinstance(title, str) and title.strip():
+        record["title"] = title.strip()
+        if "address" in node:
+            record["location"] = title.strip()
+    for key, field in (("price", "price"), ("bedrooms", "beds"), ("beds", "beds"),
+                       ("bathrooms", "baths"), ("baths", "baths"),
+                       ("livingArea", "sqft"), ("sqft", "sqft"), ("squareFeet", "sqft")):
+        value = node.get(key)
+        if value not in (None, "") and field not in record:
+            record[field] = _state_number(value) or str(value).strip()
+    for key in ("imgSrc", "image", "photo"):
+        value = node.get(key)
+        if isinstance(value, str) and _usable_image(value):
+            record["image"] = value.strip()
+            break
+        if isinstance(value, dict):
+            nested = value.get("src") or value.get("url")
+            if isinstance(nested, str) and _usable_image(nested):
+                record["image"] = nested.strip()
+                break
+    return record
+
+
+def embedded_state_listings(html: str, base_url: str = "") -> list[dict[str, str]]:
+    """Listing records from embedded state JSON result arrays.
+
+    Next.js search pages (Zillow and friends) ship the whole first page of
+    results in __NEXT_DATA__ even when only a few cards render in the HTML.
+    Walks each application/json block once with a node budget.
+    """
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for block in STATE_JSON_SCRIPT.findall(html or ""):
+        try:
+            data = json.loads(block.strip())
+        except (json.JSONDecodeError, TypeError):
+            continue
+        budget = [20000]
+
+        def walk(node: Any, depth: int = 0) -> None:
+            if budget[0] <= 0 or depth > 10:
+                return
+            budget[0] -= 1
+            if isinstance(node, dict):
+                record = _state_result_record(node, base_url)
+                if record and record["url"] not in seen:
+                    seen.add(record["url"])
+                    found.append(record)
+                for value in node.values():
+                    walk(value, depth + 1)
+            elif isinstance(node, list):
+                for item in node[:200]:
+                    walk(item, depth + 1)
+        walk(data)
+    return found
 
 
 def json_ld_fields(html: str, url: str = "") -> dict[str, str]:

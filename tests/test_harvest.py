@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import crawler.store as store
 from crawler import listings
@@ -79,7 +79,38 @@ def make_source(**overrides):
 DEFAULTS = {"scrape_formats": ["markdown", "links"], "timeout_ms": 10000}
 
 
+class _VirtualClock:
+    """time module stand-in: sleep() advances the clock instead of waiting."""
+
+    def __init__(self):
+        self.now = 1_000_000.0
+
+    def time(self):
+        return self.now
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += float(seconds)
+
+
 class HarvestTests(unittest.TestCase):
+    def setUp(self):
+        # scrape_page tries plain HTTP first for listings scope; the fake
+        # client stands in for the engine, so keep plain fetches offline.
+        patcher = patch.object(listings, "_plain_doc", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Sitemap rescue also does real HTTP; stub it out for the fake sites.
+        patcher = patch.object(listings, "sitemap_urls", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Backoff/cooldown waits become instant under a virtual clock.
+        patcher = patch.object(listings, "time", _VirtualClock())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_map_budget_independent_and_json_ld(self):
         client = FakeClient()
         result = listings.harvest_source(

@@ -112,6 +112,27 @@ class EmbeddedStateTests(unittest.TestCase):
         self.assertNotIn("price", extract.embedded_state_fields(html))
 
 
+class EmbeddedStateListingsTests(unittest.TestCase):
+    def test_result_array_extraction(self):
+        state = {
+            "props": {"pageProps": {"searchPageState": {"cat1": {"searchResults": {"listResults": [
+                {"zpid": "44102007", "detailUrl": "https://www.zillow.com/homedetails/5341-NW-180th-Ter/44102007_zpid/",
+                 "price": "$415,000", "address": "5341 NW 180th Terrace, Miami Gardens, FL 33055",
+                 "bedrooms": 4, "bathrooms": 2, "livingArea": 2100,
+                 "imgSrc": "https://photos.zillowstatic.com/fp/abc123-p_d.jpg"},
+                {"zpid": "999", "detailUrl": "/homedetails/999-Test-St/999_zpid/", "price": 100000,
+                 "address": "999 Test St, Miami, FL 33101"},
+            ]}}}}}}
+        html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(state)}</script>'
+        found = extract.embedded_state_listings(html, "https://www.zillow.com/homes/")
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0]["price"], "$415,000")
+        self.assertEqual(found[0]["beds"], "4")
+        self.assertEqual(found[0]["sqft"], "2100")
+        self.assertEqual(found[0]["image"], "https://photos.zillowstatic.com/fp/abc123-p_d.jpg")
+        self.assertEqual(found[1]["url"], "https://www.zillow.com/homedetails/999-Test-St/999_zpid")
+
+
 class RawHtmlCardsTests(unittest.TestCase):
     def test_cards_prefer_raw_html(self):
         # Firecrawl's sanitized html drops <img> tags that rawHtml keeps.
